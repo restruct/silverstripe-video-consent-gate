@@ -210,4 +210,47 @@ class IframeRewriterTest extends SapphireTest
         $this->assertStringContainsString('videostartat="90"', $yt);
         $this->assertStringContainsString('start="63s"', $vm);
     }
+
+    /**
+     * One odd tag or a comment before the video must not make the scanner give up and copy the rest of the page
+     * raw (review: "fails open"). Every case ends with a YouTube iframe that has to be gated.
+     */
+    public function testOddMarkupBeforeTheIframeDoesNotStopTheScan(): void
+    {
+        $iframe = '<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>';
+        $cases = [
+            'unquoted apostrophe' => '<img title=Don\'t src=x.png>' . $iframe,
+            'later apostrophe in text' => '<a href=/x title=it\'s>link</a><p>Rock \'n\' roll</p>' . $iframe,
+            'unquoted value with <' => '<div data-x=a<b>text</div>' . $iframe,
+            'script opener in a comment' => '<!-- <script src="/old.js"> -->' . $iframe,
+            'noscript opener in a comment' => '<!-- <noscript> -->' . $iframe,
+            'CDATA in svg' => '<svg><![CDATA[ <script> ]]></svg>' . $iframe,
+            'script opener in an attribute' => '<div title="<script>">x</div>' . $iframe,
+            'cut-off tag inside text' => '<p>a < b and c <d</p>' . $iframe,
+            'bogus comment' => '<!DOCTYPE html><? xml ?>' . $iframe,
+            'iframe opener in a comment, then a real one' => '<!-- <iframe src="https://www.youtube.com/embed/aaaaaaaaaaa"> -->' . $iframe,
+        ];
+        foreach ($cases as $label => $html) {
+            $out = $this->rewriter->rewrite($html);
+            $this->assertStringContainsString('videoid="dQw4w9WgXcQ"', $out, $label);
+            $this->assertStringNotContainsString($iframe, $out, $label);
+        }
+    }
+
+    public function testCommentsAndRawTextAreLeftAlone(): void
+    {
+        $html = '<!-- <iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe> -->'
+            . '<style>/* <iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"> */</style>'
+            . '<textarea><iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe></textarea>';
+
+        $this->assertSame($html, $this->rewriter->rewrite($html));
+    }
+
+    public function testSlashSeparatedAttributes(): void
+    {
+        $out = $this->rewriter->rewrite('<iframe/src="https://www.youtube.com/embed/dQw4w9WgXcQ"/title="Slash"></iframe>');
+
+        $this->assertStringContainsString('videoid="dQw4w9WgXcQ"', $out);
+        $this->assertStringContainsString('videotitle="Slash"', $out);
+    }
 }
