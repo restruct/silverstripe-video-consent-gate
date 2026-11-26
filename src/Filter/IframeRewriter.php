@@ -18,8 +18,11 @@ use SilverStripe\Core\Injector\Injectable;
  * reformat or "repair" content it has no business with. Each iframe tag is located by a tolerant pattern and
  * then parsed with DOMDocument, which does the attribute decoding (quotes, entities, case).
  *
- * Opt-in, see GatedHTMLText: filter_html_fields lists fields ('Fully\Qualified\Class.Field'),
- * filter_all_html_fields switches it on for every HTMLText field.
+ * Content inside <script>, <style>, <textarea>, <noscript> and <template> is never touched: an iframe there is
+ * code or inert markup, not an embed.
+ *
+ * Used by IframeFilterMiddleware (whole responses, opt-in) and by $Field.VideoGated (one field, see
+ * HTMLTextVideoGateExtension). Rewriting is idempotent: the gate markup contains no iframe.
  */
 class IframeRewriter
 {
@@ -27,21 +30,63 @@ class IframeRewriter
     use Configurable;
 
     /**
-     * HTMLText fields whose output is filtered, as 'Class.Field' (the class that declares the field)
+     * Whether rendering a gate adds the script/stylesheet through Requirements. The middleware switches this
+     * off: it runs after the page was rendered, so it adds the tags to the HTML itself.
      */
-    private static array $filter_html_fields = [];
+    protected bool $includeRequirements = true;
 
     /**
-     * Filter the output of every HTMLText field
+     * Number of iframes replaced by the last rewrite() call
      */
-    private static bool $filter_all_html_fields = false;
+    protected int $replaced = 0;
 
     # An <iframe ...> start tag (quoted attribute values may contain ">"), then optionally its fallback content
     # and end tag, without running into a following iframe. A paragraph holding nothing but the iframe is taken
     # along, because the gate is a <div> and a <div> cannot sit inside a <p>.
     private const PATTERN = '~(?<p><p\b[^>]*>\s*)?(?<tag><iframe\b(?:[^>"\']|"[^"]*"|\'[^\']*\')*>)(?<end>(?:(?!<iframe\b).)*?</iframe\s*>)?(?(p)(?<pend>\s*</p\s*>)|)~is';
 
+    # Elements whose content is code or inert markup; they are split off and passed through untouched
+    private const PROTECTED_PATTERN = '~(<(script|style|textarea|noscript|template)\b(?:[^>"\']|"[^"]*"|\'[^\']*\')*>.*?</\2\s*>)~is';
+
+    public function setIncludeRequirements(bool $include): static
+    {
+        $this->includeRequirements = $include;
+
+        return $this;
+    }
+
+    public function getReplacedCount(): int
+    {
+        return $this->replaced;
+    }
+
     public function rewrite(string $html): string
+    {
+        $this->replaced = 0;
+        if (stripos($html, '<iframe') === false) {
+            return $html;
+        }
+
+        $parts = preg_split(self::PROTECTED_PATTERN, $html, -1, PREG_SPLIT_DELIM_CAPTURE);
+        # On a regex failure (backtrack limit on a pathological input) leave the content as it was
+        if ($parts === false) {
+            return $html;
+        }
+
+        $out = '';
+        # With one capture group inside another, preg_split yields: text, protected block, inner tag name, text...
+        for ($i = 0, $n = count($parts); $i < $n; $i++) {
+            if ($i % 3 === 0) {
+                $out .= $this->rewriteSegment($parts[$i]);
+            } elseif ($i % 3 === 1) {
+                $out .= $parts[$i];
+            }
+        }
+
+        return $this->replaced ? $out : $html;
+    }
+
+    protected function rewriteSegment(string $html): string
     {
         if (stripos($html, '<iframe') === false) {
             return $html;
@@ -52,11 +97,11 @@ class IframeRewriter
             if ($replacement === null) {
                 return $m[0];
             }
+            $this->replaced++;
 
             return $replacement;
         }, $html);
 
-        # On a regex failure (backtrack limit on a pathological input) leave the content as it was
         return $result ?? $html;
     }
 
@@ -79,6 +124,7 @@ class IframeRewriter
             'title' => $iframe->getAttribute('title'),
             'width' => $iframe->getAttribute('width'),
             'height' => $iframe->getAttribute('height'),
+            'requirements' => $this->includeRequirements,
         ])->forTemplate();
     }
 
@@ -99,33 +145,5 @@ class IframeRewriter
         $iframe = $doc->getElementsByTagName('iframe')->item(0);
 
         return $iframe instanceof DOMElement && $iframe->hasAttribute('src') ? $iframe : null;
-    }
-
-    /**
-     * Whether the output of this field should be filtered
-     */
-    public function appliesTo(?string $table, ?string $field): bool
-    {
-        if (static::config()->get('filter_all_html_fields')) {
-            return true;
-        }
-        if (!$table || !$field) {
-            return false;
-        }
-        foreach ((array) static::config()->get('filter_html_fields') as $entry) {
-            if (!is_string($entry) || !str_contains($entry, '.')) {
-                continue;
-            }
-            [$class, $name] = explode('.', $entry, 2);
-            if ($name !== $field || !class_exists($class)) {
-                continue;
-            }
-            # Fields carry the table they are stored in, so compare tables, not class names
-            if (\SilverStripe\ORM\DataObject::getSchema()->tableName($class) === $table) {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

@@ -13,7 +13,8 @@ follow [Semantic Versioning](https://semver.org/).
 - Gate markup and `$VideoGate(url, title)` template helper / `VideoGate` PHP API: click-to-play placeholder with
   self-hosted poster, youtube-nocookie and Vimeo `dnt=1`, unlisted Vimeo hash.
 - Gate script (ES module) with consent adapters `none` (default), `consent-studio`, and custom modules.
-- Opt-in output filter rewriting raw YouTube/Vimeo iframes in `HTMLText` output.
+- Opt-in response middleware rewriting raw YouTube/Vimeo iframes in front-end HTML into the gate, plus
+  `$Field.VideoGated` for per-field use.
 - Bridge for fromholdio/silverstripe-embedfield's `EmbedObject` (`$VideoGate`).
 - English and Dutch strings; overridable plain CSS.
 - Vendored @justinribeiro/lite-youtube 1.9.0 and @slightlyoff/lite-vimeo 0.1.4 (MIT).

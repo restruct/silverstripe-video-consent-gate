@@ -27,3 +27,19 @@ SilverStripe\Core\Injector\Injector:
     class: GuzzleHttp\Client
   Restruct\Silverstripe\VideoConsentGate\Net\HostResolver:
     class: Restruct\Silverstripe\VideoConsentGate\Net\DnsHostResolver
+
+---
+Name: videoconsentgate-iframefilter
+---
+# Response-wide filter for raw YouTube/Vimeo iframes: registered here, off until
+# Restruct\Silverstripe\VideoConsentGate\Filter\IframeFilterMiddleware.enabled is true (README, "Output filter")
+SilverStripe\Core\Injector\Injector:
+  SilverStripe\Control\Director:
+    properties:
+      Middlewares:
+        VideoConsentGateIframeFilter: '%$Restruct\Silverstripe\VideoConsentGate\Filter\IframeFilterMiddleware'
+
+# $Field.VideoGated for per-field use
+SilverStripe\ORM\FieldType\DBHTMLText:
+  extensions:
+    - Restruct\Silverstripe\VideoConsentGate\Filter\HTMLTextVideoGateExtension

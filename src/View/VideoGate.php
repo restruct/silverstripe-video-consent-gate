@@ -79,9 +79,10 @@ class VideoGate
     }
 
     /**
-     * @param array{title?: string, width?: int|string, height?: int|string, poster?: string} $options
+     * @param array{title?: string, width?: int|string, height?: int|string, poster?: string, requirements?: bool} $options
      *   title: shown to screen readers and by the player; width/height: aspect ratio; poster: own image URL
-     *   instead of the poster endpoint (must be same-site to keep the no-request-before-consent promise)
+     *   instead of the poster endpoint (must be same-site to keep the no-request-before-consent promise);
+     *   requirements: false to skip adding the script/stylesheet (the caller adds them)
      */
     public function render(VideoRef $ref, array $options = []): DBHTMLText
     {
@@ -119,7 +120,7 @@ class VideoGate
             ),
         ]);
 
-        if (static::config()->get('include_requirements')) {
+        if (($options['requirements'] ?? true) && static::config()->get('include_requirements')) {
             $this->includeRequirements();
         }
 

@@ -112,27 +112,31 @@ Restruct\Silverstripe\VideoConsentGate\View\VideoGate:
 
 ## Output filter for raw iframes
 
-YouTube/Vimeo iframes that editors paste into content (or that oEmbed inserted) bypass the gate. The output filter
-rewrites them into the gate markup when the field is rendered. It is **off by default**; switch it on per field
-(the class that declares the field) or for every `HTMLText` field:
+YouTube/Vimeo iframes that editors paste into content (or that oEmbed inserted) bypass the gate. Two ways to gate
+them, both leaving the stored content unchanged:
+
+**Whole responses** (the usual choice): an HTTP middleware, registered by the module and **off by default**.
 
 ```yaml
-Restruct\Silverstripe\VideoConsentGate\Filter\IframeRewriter:
-  filter_html_fields:
-    - 'SilverStripe\CMS\Model\SiteTree.Content'
-  # or everything:
-  # filter_all_html_fields: true
+Restruct\Silverstripe\VideoConsentGate\Filter\IframeFilterMiddleware:
+  enabled: true
+  # request paths it never touches (the CMS admin URL is added automatically)
+  excluded_url_prefixes: [admin, dev]
 ```
 
-What it does: each `<iframe>` whose `src` is a YouTube (incl. nocookie, playlists) or Vimeo (incl. unlisted hash)
-embed becomes the gate, keeping its `title` and its `width`/`height` aspect ratio; a paragraph that holds nothing
-but the iframe is replaced along with it. Every other iframe and every other byte of the HTML is left exactly as it
-was; the stored value is never changed, only the rendered output.
+It only rewrites `text/html` responses of front-end requests; JSON, XML, files, the CMS and dev tools pass through
+untouched, and so does any HTML without a YouTube/Vimeo iframe, byte for byte. Each `<iframe>` whose `src` is a
+YouTube (incl. nocookie, playlists) or Vimeo (incl. unlisted hash) embed becomes the gate, keeping its `title` and
+its `width`/`height` aspect ratio; a paragraph that holds nothing but the iframe is replaced along with it. Every
+other iframe, and anything inside `<script>`, `<style>`, `<textarea>`, `<noscript>` or `<template>`, is left
+alone. Because the middleware runs after the page was rendered, it adds the gate stylesheet before `</head>` and
+the script before `</body>` itself, unless the page already loads the gate script. Running it twice changes
+nothing more.
 
-How: `HTMLText` fields are created as `GatedHTMLText` (a `DBHTMLText` subclass, registered in
-`_config/htmltext.yml`), which filters `RAW()` output for opted-in fields and otherwise behaves exactly like
-`DBHTMLText`. If your project or another module already replaces the `HTMLText` service, the last one wins: in that
-case run `IframeRewriter::singleton()->rewrite($html)` from your own class.
+**One field**: `$Content.VideoGated` in a template (an extension on `DBHTMLText`), or
+`IframeRewriter::create()->rewrite($html)` from PHP.
+
+The module does not replace the `HTMLText` field class, so it does not clash with modules that do.
 
 ## fromholdio/silverstripe-embedfield bridge
 
