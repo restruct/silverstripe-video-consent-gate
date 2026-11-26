@@ -16,7 +16,8 @@ with:
 - once playing, privacy-friendlier players: `youtube-nocookie.com` with `modestbranding=2&rel=0`, Vimeo with
   `dnt=1`, unlisted Vimeo videos (with their `h=` hash) supported.
 
-Requirements: PHP 8.1+, `silverstripe/framework` ^5.4 or ^6. No CMS dependency; no front-end build step.
+Requirements: PHP 8.1+, `silverstripe/framework` ^5.4 or ^6, ext-curl for the poster endpoint (without it the
+neutral placeholder image is served). No CMS dependency; no front-end build step.
 
 ## Install
 
@@ -29,7 +30,7 @@ Then flush (`?flush=1`, or `vendor/bin/sake db:build --flush` on SS6, `vendor/bi
 ## Use
 
 In a template, from a YouTube or Vimeo URL (watch, share, embed, nocookie, shorts, playlist, vimeo.com page or
-player URL):
+player URL; a start time in the URL, `t=`/`start=` or Vimeo's `#t=`, is kept):
 
 ```ss
 $VideoGate($VideoURL, $Title)
@@ -129,7 +130,9 @@ untouched, and so does any HTML without a YouTube/Vimeo iframe, byte for byte. E
 YouTube (incl. nocookie, playlists) or Vimeo (incl. unlisted hash) embed becomes the gate, keeping its `title` and
 its `width`/`height` aspect ratio; a paragraph that holds nothing but the iframe is replaced along with it. Every
 other iframe, and anything inside `<script>`, `<style>`, `<textarea>`, `<noscript>` or `<template>`, is left
-alone. Because the middleware runs after the page was rendered, it adds the gate stylesheet before `</head>` and
+alone. An iframe on a YouTube/Vimeo host that the lite players cannot show (a channel live stream, a Vimeo event,
+an id this module does not recognise) becomes a placeholder with the same note and a plain link to the provider
+(new window), so it does not load before consent either. Because the middleware runs after the page was rendered, it adds the gate stylesheet before `</head>` and
 the script before `</body>` itself, unless the page already loads the gate script. Running it twice changes
 nothing more.
 
@@ -157,8 +160,8 @@ module works (and flushes) without embedfield installed.
 
 ## Poster endpoint
 
-The placeholder's poster comes from `/videoposter/youtube/<id>` and `/videoposter/vimeo/<id>[?h=<hash>]` on your own
-domain. The server fetches the image once, on first view, and caches it; the visitor's browser never contacts the
+The placeholder's poster comes from `/videoposter/youtube/<id>?s=<signature>` and
+`/videoposter/vimeo/<id>?h=<hash>&s=<signature>` on your own domain. The server fetches the image once, on first view, and caches it; the visitor's browser never contacts the
 provider for it. YouTube: `i.ytimg.com` `maxresdefault`, falling back to `hqdefault` (not every video has the
 former). Vimeo: the oEmbed API on `vimeo.com`, then its `thumbnail_url` on `*.vimeocdn.com`. Playlists have no
 single poster and show a neutral placeholder. When no poster can be fetched, a neutral placeholder image is served
@@ -171,6 +174,7 @@ with a short cache lifetime.
 | `failure_max_age` (browser cache of the placeholder, s) | 600 |
 | `cache_ttl` (server cache of a poster, s) | 2592000 (30 days) |
 | `failure_ttl` (server cache of a failed fetch, s) | 3600 |
+| `signing_secret` | empty: `SS_VIDEO_CONSENT_GATE_SECRET`, else derived (see below) |
 
 | Config (`Restruct\Silverstripe\VideoConsentGate\Poster\PosterFetcher`) | Default |
 |---|---|
@@ -178,8 +182,20 @@ with a short cache lifetime.
 | `connect_timeout` / `timeout` (s) | 3 / 5 |
 | `allowed_mime_types` | `image/jpeg`, `image/png`, `image/webp` |
 
-The cache is `Psr\SimpleCache\CacheInterface.VideoConsentGatePoster` (via `CacheFactory`), so it can be pointed
-at any PSR-16 cache through the Injector. Nothing is stored in assets.
+**Cache storage.** Posters are kept in `Psr\SimpleCache\CacheInterface.VideoConsentGatePoster`, by default a
+plain Symfony `FilesystemAdapter` in `TEMP_PATH/video-consent-gate` (`Poster\PosterCacheFactory`). Not the
+`CacheFactory` default on purpose: with opcache on that is `PhpFilesAdapter`, which compiles every entry into a PHP
+file held in opcache, and with silverstripe/versioned it segments every cache per reading mode, which would store
+each poster twice. Disk use is one file per video shown, typically 50 to 300 KB (`max_bytes` caps it at 2 MB), plus a
+tiny entry per failed fetch; a flush of `TEMP_PATH` empties it and posters are fetched again on their next view.
+Any PSR-16 cache can be swapped in through the Injector. Nothing is stored in assets.
+
+**Signed links.** Every poster link carries `s=`, an HMAC-SHA256 (first 128 bits, hex) over `provider|id|hash`;
+a request without a valid signature is a 404 before any cache or upstream access. The endpoint therefore only
+fetches posters for videos your own pages link to. The secret is `PosterController.signing_secret`, else the
+environment variable `SS_VIDEO_CONSENT_GATE_SECRET`, else a value derived from the install (base path and
+database settings), which is only as secret as those: **set `SS_VIDEO_CONSENT_GATE_SECRET` in production** (any
+long random string). Changing the secret invalidates links already cached in pages or CDNs.
 
 To move the endpoint, set `url_segment` and add a Director rule for it (the shipped rule for `videoposter` is in
 the YAML block `videoconsentgate-routes`):
@@ -202,24 +218,38 @@ The endpoint makes server-side requests on behalf of anonymous visitors, so it i
 endpoint:
 
 - **No URL comes from the request.** Only a provider name and an id do, validated against strict patterns
-  (YouTube: 11 characters `[A-Za-z0-9_-]`; Vimeo: up to 12 digits, optional hash up to 32 alphanumerics) before
-  anything is built. Anything else is a 404 without an upstream request.
+  (YouTube: 11 characters `[A-Za-z0-9_-]`; Vimeo: up to 12 digits, optional hash up to 32 alphanumerics), and only
+  with a valid signature (above). Anything else is a 404 without an upstream request.
 - **Fixed hosts.** Upstream URLs are built on `i.ytimg.com` and `vimeo.com`. The only URL taken from a response,
   Vimeo's `thumbnail_url`, must be `https` on `*.vimeocdn.com`, without port or credentials.
-- **DNS rebinding.** The host is resolved at request time and every returned address must be public: loopback,
-  private, carrier-grade NAT, link-local (including the cloud metadata address), unique-local, multicast, reserved
-  and documentation ranges are refused, as are IPv6 forms that embed such an IPv4 address. The request is then
-  pinned to the checked address with `CURLOPT_RESOLVE`, so a second lookup cannot send it elsewhere. This pinning
-  needs ext-curl (Guzzle's default handler when it is loaded); without it the address check still runs, but a
-  rebinding window between check and connect remains.
-- **No redirects** (a redirect could lead off the fixed hosts), connect and total timeouts, a size cap enforced
-  while reading the body.
+- **Address check at request time.** The host is resolved (IPv4 through the system resolver, then AAAA) and every
+  returned address must be public: loopback, private, carrier-grade NAT, link-local (including the cloud metadata
+  address), unique-local, multicast, reserved, documentation, benchmarking, ORCHID, SIIT, local-use NAT64 and SRv6
+  ranges are refused, as are NAT64/6to4/mapped forms that embed such an IPv4 address. One refused answer refuses
+  the host.
+- **The connection goes to the checked address (DNS rebinding).** The fetch uses ext-curl directly
+  (`Net\CurlTransport`), not an HTTP client library that may pick a stream handler and ignore these settings: the
+  checked address is pinned with `CURLOPT_RESOLVE` (the URL's host still goes into `Host` and TLS verification),
+  and the address curl actually connected to is compared with it afterwards. A DNS answer that changes between
+  check and connect cannot move the connection. Without ext-curl nothing is fetched (fail closed).
+- **Transport limits.** https only (`CURLOPT_PROTOCOLS`), redirects returned but never followed, proxies from the
+  environment ignored (`CURLOPT_PROXY ''`, `NOPROXY *`), connect and total timeouts, and the size cap enforced both
+  from a declared `Content-Length` (`CURLOPT_MAXFILESIZE`) and while reading (the transfer is aborted as soon as
+  more than `max_bytes` arrived).
 - **Images only.** The response must declare `image/jpeg`, `image/png` or `image/webp` *and* its bytes must sniff
   as one of those. SVG is never accepted. Responses carry `X-Content-Type-Options: nosniff` and a
   `Content-Security-Policy: default-src 'none'; sandbox`.
 - **Bounded upstream load.** Failures are cached too (1 hour by default), so an invalid or removed video does not
-  hit upstream on every view. The endpoint can still be used to make your server fetch posters for arbitrary valid
-  ids; if that matters, rate-limit `/videoposter/` at the web server or CDN.
+  hit upstream on every view.
+
+### Titles and the player libraries
+
+Both vendored libraries build their player iframe as an HTML string with the video title interpolated into
+`title="..."`; because `getAttribute()` returns the decoded title, a title with a quote (an oEmbed title, an iframe's
+`title`, a `$VideoGate` title) could inject attributes. The gate script patches both libraries after import to
+build the iframe with DOM APIs, the template sets `disablenoscript` so lite-youtube does not build its noscript copy
+from that string, and, as a second layer, `VideoGate::cleanTitle()` makes every title valid UTF-8 (Windows-1252 is
+assumed for other bytes), drops control characters and `<` `>`, and turns `"` into `'`.
 
 ## Styling
 
@@ -232,7 +262,7 @@ off and style `.vcg`, `.vcg__placeholder`, `.vcg__poster`, `.vcg__play`, `.vcg__
 ## Translations
 
 `lang/en.yml` and `lang/nl.yml`. Keys under `Restruct\Silverstripe\VideoConsentGate\View\VideoGate`: `PLAY`,
-`PLAY_SHORT`, `NOTE` (with a `{provider}` placeholder).
+`PLAY_SHORT`, `NOTE` and `WATCH_ON` (with a `{provider}` placeholder), `NEW_WINDOW`.
 
 ## Known behaviour
 
@@ -255,8 +285,11 @@ Vendored, unmodified apart from a header comment and the removed `sourceMappingU
 | [@justinribeiro/lite-youtube](https://www.npmjs.com/package/@justinribeiro/lite-youtube) | 1.9.0 | MIT | `client/dist/vendor/lite-youtube/` |
 | [@slightlyoff/lite-vimeo](https://www.npmjs.com/package/@slightlyoff/lite-vimeo) | 0.1.4 | MIT | `client/dist/vendor/lite-vimeo/` |
 
-Both match the npm tarballs' published `sha512` integrity. lite-vimeo is patched at runtime by the gate script (the
-unlisted-video hash for its thumbnail lookup, `dnt=1&autoplay=1` for the player), not in the vendored file.
+Both match the npm tarballs' published `sha512` integrity. Both are patched at runtime by the gate script, not in
+the vendored files: the player iframe is built with DOM APIs (see "Titles and the player libraries"), lite-youtube
+builds no noscript copy, and lite-vimeo gets the unlisted-video hash for its thumbnail lookup and `dnt=1&autoplay=1`
+for the player. `tests/js/player-sinks.test.mjs` (`node --test tests/js/*.test.mjs`) checks the patches against
+the vendored files.
 
 ## Licence
 
