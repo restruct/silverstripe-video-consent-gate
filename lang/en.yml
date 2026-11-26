@@ -1,0 +1,5 @@
+en:
+  Restruct\Silverstripe\VideoConsentGate\View\VideoGate:
+    PLAY: 'Play video'
+    PLAY_SHORT: 'Play'
+    NOTE: 'This video is played via {provider}. {provider} may set cookies.'

@@ -1,0 +1,11 @@
+---
+Name: videoconsentgate-htmltext
+After:
+  - '#corefieldtypes'
+---
+# HTMLText fields become GatedHTMLText, which filters raw YouTube/Vimeo iframes in their output ONLY for fields
+# opted in through IframeRewriter.filter_html_fields / filter_all_html_fields; any other field renders exactly as
+# before. A site that already replaces HTMLText can drop this block (README, "Output filter").
+SilverStripe\Core\Injector\Injector:
+  HTMLText:
+    class: Restruct\Silverstripe\VideoConsentGate\Filter\GatedHTMLText

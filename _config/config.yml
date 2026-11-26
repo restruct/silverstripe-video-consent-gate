@@ -1,0 +1,29 @@
+---
+Name: videoconsentgate-routes
+After:
+  - '#rootroutes'
+  - '#coreroutes'
+---
+SilverStripe\Control\Director:
+  rules:
+    # Self-hosted YouTube/Vimeo posters for the click-to-play placeholder. Keep in line with
+    # PosterController.url_segment when moving it (README, "Poster endpoint").
+    'videoposter': 'Restruct\Silverstripe\VideoConsentGate\Control\PosterController'
+
+---
+Name: videoconsentgate-services
+---
+SilverStripe\Core\Injector\Injector:
+  # Poster images fetched by PosterController; refetched when the cache is cleared. Default lifetime matches
+  # PosterController.cache_ttl, which sets the lifetime per entry anyway.
+  Psr\SimpleCache\CacheInterface.VideoConsentGatePoster:
+    factory: SilverStripe\Core\Cache\CacheFactory
+    constructor:
+      namespace: 'VideoConsentGatePoster'
+      defaultLifetime: 2592000
+  # HTTP client for the poster fetch. Its options (no redirects, timeouts, address pinning) are set per request
+  # in PosterFetcher, so a replacement client cannot loosen them by accident.
+  GuzzleHttp\ClientInterface.VideoConsentGate:
+    class: GuzzleHttp\Client
+  Restruct\Silverstripe\VideoConsentGate\Net\HostResolver:
+    class: Restruct\Silverstripe\VideoConsentGate\Net\DnsHostResolver

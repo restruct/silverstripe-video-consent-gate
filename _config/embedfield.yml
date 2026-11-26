@@ -1,0 +1,9 @@
+---
+Name: videoconsentgate-embedfield
+Only:
+  classexists: 'Fromholdio\EmbedField\Model\EmbedObject'
+---
+# Optional bridge: $VideoGate on fromholdio/silverstripe-embedfield's EmbedObject
+Fromholdio\EmbedField\Model\EmbedObject:
+  extensions:
+    - Restruct\Silverstripe\VideoConsentGate\Bridge\EmbedObjectExtension

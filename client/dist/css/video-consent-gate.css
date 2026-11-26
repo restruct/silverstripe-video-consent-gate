@@ -1,0 +1,128 @@
+/*
+ * Consent gate for YouTube/Vimeo (restruct/silverstripe-video-consent-gate).
+ *
+ * Plain CSS, no build step. Override the custom properties below in your own stylesheet, or switch
+ * VideoGate.include_requirements off and ship your own styles. The placeholder has the same footprint as the
+ * player (aspect ratio, radius, margin), so nothing shifts when the video loads.
+ */
+.vcg {
+    --vcg-ratio-default: 16 / 9;
+    --vcg-radius: 0;
+    --vcg-margin: 0 0 1rem;
+    --vcg-bg: #2b2f36;
+    --vcg-fg: #fff;
+    --vcg-dim: rgba(0, 0, 0, .2);
+    --vcg-note-bg: rgba(0, 0, 0, .75);
+    --vcg-note-size: 12px;
+    --vcg-button-bg: rgba(0, 0, 0, .7);
+    --vcg-button-bg-hover: #c00;
+    --vcg-button-fg: #fff;
+    --vcg-focus: #fff;
+
+    position: relative;
+    width: 100%;
+    max-width: 100%;
+    margin: var(--vcg-margin);
+    border-radius: var(--vcg-radius);
+    overflow: hidden;
+    /* lite-youtube reads this for its own frame; lite-vimeo is sized below */
+    --lite-youtube-aspect-ratio: var(--vcg-ratio, var(--vcg-ratio-default));
+}
+
+/* Before the library loads the elements are unknown and the hidden attribute applies. Once defined, their
+   shadow :host style says display:block, so make sure hidden still wins. */
+.vcg lite-youtube[hidden],
+.vcg lite-vimeo[hidden] {
+    display: none;
+}
+
+/* lite-vimeo 0.1.4 sizes itself with a fixed 16:9 padding; use the gate's ratio instead */
+.vcg lite-vimeo {
+    padding-bottom: 0;
+    aspect-ratio: var(--vcg-ratio, var(--vcg-ratio-default));
+}
+
+.vcg__placeholder {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    aspect-ratio: var(--vcg-ratio, var(--vcg-ratio-default));
+    padding: 24px;
+    box-sizing: border-box;
+    background: var(--vcg-bg);
+    color: var(--vcg-fg);
+    text-align: center;
+}
+
+/* The video's own poster (self-hosted, see PosterController), slightly darkened */
+.vcg__poster {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.vcg--poster .vcg__placeholder::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: var(--vcg-dim);
+}
+
+.vcg__title {
+    position: relative;
+    margin: 0 0 8px;
+    font-weight: 700;
+}
+
+/* Centred like a player's own play button: posters often carry text of their own, so nothing else sits over
+   the middle of the image */
+.vcg__play {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: .5em;
+    padding: .6em 1.1em;
+    border: 0;
+    border-radius: 999px;
+    background: var(--vcg-button-bg);
+    color: var(--vcg-button-fg);
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.vcg__play:hover,
+.vcg__play:focus-visible {
+    background: var(--vcg-button-bg-hover);
+}
+
+.vcg__play:focus-visible {
+    outline: 2px solid var(--vcg-focus);
+    outline-offset: 2px;
+}
+
+.vcg__play-icon {
+    width: 0;
+    height: 0;
+    border-style: solid;
+    border-width: .5em 0 .5em .85em;
+    border-color: transparent transparent transparent currentColor;
+}
+
+/* Provider note: a strip along the bottom edge, so it does not clash with text inside the poster */
+.vcg__note {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    margin: 0;
+    padding: 6px 12px;
+    background: var(--vcg-note-bg);
+    font-size: var(--vcg-note-size);
+    line-height: 1.4;
+}
