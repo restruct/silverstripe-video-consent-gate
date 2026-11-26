@@ -122,4 +122,52 @@ class IframeRewriterTest extends SapphireTest
         $this->assertSame(1, substr_count($out, '<lite-vimeo'));
         $this->assertStringContainsString('text', $out);
     }
+
+    /**
+     * A regex failure (backtrack or JIT stack limit) must never mean "pass the page through": the iframe would
+     * then load the provider before consent. These inputs are sized past PCRE's default limits.
+     */
+    public function testLargeInlineScriptBeforeTheIframe(): void
+    {
+        $html = '<script>var data = "' . str_repeat('a<b>"c\\"', 260000) . '";</script>'
+            . '<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>';
+
+        $out = $this->rewriter->rewrite($html);
+
+        # Plain booleans: a failing string assertion would print megabytes
+        $this->assertTrue(str_contains($out, 'videoid="dQw4w9WgXcQ"'), 'iframe after a 2MB inline script is gated');
+        $this->assertFalse((bool) preg_match('/<iframe[^>]*youtube/i', substr($out, -5000)), 'no raw iframe left');
+        $this->assertTrue(str_starts_with($out, '<script>var data = "'), 'script kept');
+    }
+
+    public function testLargeFallbackContentInsideTheIframe(): void
+    {
+        $html = '<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ">' . str_repeat('<p>fallback</p> ', 20000) . '</iframe><p>after</p>';
+
+        $out = $this->rewriter->rewrite($html);
+
+        $this->assertTrue(str_contains($out, 'videoid="dQw4w9WgXcQ"'), 'iframe with 300KB fallback content is gated');
+        $this->assertFalse(str_contains($out, 'fallback'), 'fallback content removed with the iframe');
+        $this->assertTrue(str_ends_with($out, '<p>after</p>'), 'content after kept');
+    }
+
+    public function testWorksWithTinyPcreLimits(): void
+    {
+        $backtrack = ini_get('pcre.backtrack_limit');
+        $jit = ini_get('pcre.jit');
+        ini_set('pcre.backtrack_limit', '100');
+        ini_set('pcre.jit', '0');
+        try {
+            $html = str_repeat('<div class="x">text</div>', 5000)
+                . '<iframe title="t" src="https://player.vimeo.com/video/42"></iframe>'
+                . str_repeat('<span>more</span>', 5000);
+            $out = $this->rewriter->rewrite($html);
+        } finally {
+            ini_set('pcre.backtrack_limit', (string) $backtrack);
+            ini_set('pcre.jit', (string) $jit);
+        }
+
+        $this->assertTrue(str_contains($out, '<lite-vimeo'), 'gated with tiny PCRE limits');
+        $this->assertFalse(str_contains($out, '<iframe'), 'no raw iframe left');
+    }
 }
