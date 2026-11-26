@@ -2,8 +2,6 @@
 
 namespace Restruct\Silverstripe\VideoConsentGate\Filter;
 
-use DOMDocument;
-use DOMElement;
 use Restruct\Silverstripe\VideoConsentGate\Model\VideoRef;
 use Restruct\Silverstripe\VideoConsentGate\View\VideoGate;
 use SilverStripe\Core\Config\Configurable;
@@ -15,8 +13,8 @@ use SilverStripe\Core\Injector\Injectable;
  * whether or not the visitor consented.
  *
  * Only the iframe itself is replaced; the rest of the HTML is returned byte for byte, so the filter cannot
- * reformat or "repair" content it has no business with. Each iframe tag is located by a tolerant pattern and
- * then parsed with DOMDocument, which does the attribute decoding (quotes, entities, case).
+ * reformat or "repair" content it has no business with. Each iframe tag is located by a single forward scan and
+ * then parsed with a tokenizer that follows the browser's rules for attributes (see scanTag()).
  *
  * Content inside <script>, <style>, <textarea>, <noscript> and <template> is never touched: an iframe there is
  * code or inert markup, not an embed.
@@ -40,8 +38,11 @@ class IframeRewriter
      */
     protected int $replaced = 0;
 
-    # Elements whose content is code or inert markup; they are passed through untouched
-    private const PROTECTED_TAGS = ['script', 'style', 'textarea', 'noscript', 'template'];
+    # Elements whose content the browser does not parse as markup (raw text), or does not render (template);
+    # an iframe inside them is text or inert, so the scan skips to their end tag
+    private const INERT_ELEMENTS = ['script', 'style', 'textarea', 'title', 'xmp', 'noembed', 'noframes', 'noscript', 'template'];
+
+    private const WHITESPACE = " \t\n\r\f";
 
     public function setIncludeRequirements(bool $include): static
     {
@@ -56,10 +57,13 @@ class IframeRewriter
     }
 
     /**
-     * Located with string scanning (strpos), not one big regex: PCRE has backtrack and JIT stack limits, and a
-     * failed match there would hand the page back unchanged, raw iframes included. Regexes are only applied to
-     * small, bounded pieces (one start tag, a short tail), and their failure only skips that one iframe's
-     * paragraph cleanup or logs it, never the rewrite.
+     * A single forward pass over the HTML, tokenised the way a browser does it as far as it matters here: every
+     * tag is read to its real end (quoted values only when the quote opens the value, unquoted values may hold
+     * ' and <, "/" separates attributes), comments run to -->, other <! and <? constructs (CDATA outside foreign
+     * content, doctype, processing instructions) to the first >, and the content of raw-text elements (script,
+     * style, textarea, ...), template and iframe itself to their end tag. Nothing is searched twice, so the cost
+     * is linear in the page size, and no construct makes the scan give up and copy the rest of the page raw.
+     * Only bounded regexes run (the paragraph cleanup); their failure is logged and skips that cleanup only.
      */
     public function rewrite(string $html): string
     {
@@ -68,52 +72,74 @@ class IframeRewriter
             return $html;
         }
 
-        $out = '';
-        $pos = 0;
         $length = strlen($html);
-        while ($pos < $length) {
-            [$next, $name] = $this->nextTag($html, $pos);
-            if ($next === null) {
-                $out .= substr($html, $pos);
-                break;
-            }
+        $out = '';
+        # Start of the stretch not yet copied to $out
+        $copyFrom = 0;
+        $pos = 0;
+        while (($lt = strpos($html, '<', $pos)) !== false) {
+            $next = $html[$lt + 1] ?? '';
 
-            if ($name !== 'iframe') {
-                # Protected element: copy through to the end of its closing tag (or to the end of the input)
-                $close = stripos($html, '</' . $name, $next + 1);
-                $closeEnd = $close === false ? false : strpos($html, '>', $close);
-                $end = $closeEnd === false ? $length : $closeEnd + 1;
-                $out .= substr($html, $pos, $end - $pos);
-                $pos = $end;
+            if ($next === '!' && substr($html, $lt, 4) === '<!--') {
+                $pos = $this->commentEnd($html, $lt);
+                continue;
+            }
+            if ($next === '!' || $next === '?') {
+                # Bogus comment (doctype, CDATA in HTML content, processing instruction): ends at the first >
+                $gt = strpos($html, '>', $lt + 2);
+                $pos = $gt === false ? $length : $gt + 1;
+                continue;
+            }
+            if ($next === '/') {
+                if (ctype_alpha($html[$lt + 2] ?? '')) {
+                    $tag = $this->scanTag($html, $lt + 2);
+                    $pos = $tag === null ? $length : $tag['end'];
+                } else {
+                    $gt = strpos($html, '>', $lt + 2);
+                    $pos = $gt === false ? $length : $gt + 1;
+                }
+                continue;
+            }
+            if (!ctype_alpha($next)) {
+                # A "<" that does not open a tag is text
+                $pos = $lt + 1;
                 continue;
             }
 
-            $tagEnd = $this->startTagEnd($html, $next);
-            if ($tagEnd === null) {
-                # A start tag that never closes is not markup a browser would load: leave the rest as it is
-                $out .= substr($html, $pos);
+            $tag = $this->scanTag($html, $lt + 1);
+            if ($tag === null) {
+                # The input ends inside this tag: a browser drops it, so nothing after it can load
                 break;
             }
-            $tag = substr($html, $next, $tagEnd - $next);
+            $pos = $tag['end'];
 
-            # Fallback content and the end tag belong to the iframe, unless another iframe starts first
-            $end = $tagEnd;
-            $close = stripos($html, '</iframe', $tagEnd);
-            $another = stripos($html, '<iframe', $tagEnd);
-            if ($close !== false && ($another === false || $close < $another)) {
-                $closeEnd = strpos($html, '>', $close);
-                $end = $closeEnd === false ? $length : $closeEnd + 1;
+            if (in_array($tag['name'], self::INERT_ELEMENTS, true)) {
+                $close = $this->endTagEnd($html, $tag['name'], $pos);
+                if ($close === null) {
+                    # Unclosed: the rest of the input is that element's text, as in a browser
+                    break;
+                }
+                $pos = $close;
+                continue;
+            }
+            if ($tag['name'] === 'plaintext') {
+                break;
+            }
+            if ($tag['name'] !== 'iframe') {
+                continue;
             }
 
-            $before = substr($html, $pos, $next - $pos);
-            $gate = $this->gateFor($tag);
+            # An iframe's content is raw text up to </iframe> (unclosed: nothing after it renders as markup, but
+            # the rest is kept and scanned on, so a later iframe is gated too)
+            $end = $this->endTagEnd($html, 'iframe', $pos) ?? $pos;
+            $gate = $this->gateFor($tag['attrs']);
+            $pos = $end;
             if ($gate === null) {
-                $out .= $before . substr($html, $next, $end - $next);
-                $pos = $end;
                 continue;
             }
             $this->replaced++;
 
+            $before = substr($html, $copyFrom, $lt - $copyFrom);
             # A paragraph holding nothing but the iframe goes too: the gate is a <div>, which cannot sit in a <p>
             $after = substr($html, $end, 64);
             if ($this->matches('~^\s*</p\s*>~i', $after, $closeP)) {
@@ -123,65 +149,111 @@ class IframeRewriter
                     $out = substr($combined, 0, strlen($combined) - strlen($openP[0]));
                     $before = '';
                     $end += strlen($closeP[0]);
+                    $pos = $end;
                 }
             }
-
             $out .= $before . $gate;
-            $pos = $end;
+            $copyFrom = $end;
         }
 
-        return $this->replaced ? $out : $html;
+        if (!$this->replaced) {
+            return $html;
+        }
+
+        return $out . substr($html, $copyFrom);
     }
 
     /**
-     * Position and lower-case name of the next <iframe or protected start tag at or after $from
-     *
-     * @return array{0: ?int, 1: ?string}
+     * Offset just past a comment starting at $start ("<!--"): "<!-->" and "<!--->" end at once, otherwise at
+     * the first "-->" or "--!>"; unclosed, at the end of the input
      */
-    protected function nextTag(string $html, int $from): array
+    protected function commentEnd(string $html, int $start): int
     {
-        $best = null;
-        $bestName = null;
-        foreach (array_merge(['iframe'], self::PROTECTED_TAGS) as $name) {
-            $search = $from;
-            while (($found = stripos($html, '<' . $name, $search)) !== false) {
-                # The name must end there (<scripts> is not <script>)
-                $char = $html[$found + strlen($name) + 1] ?? '';
-                if ($char === '' || strpbrk($char, " \t\n\r\f/>") !== false) {
-                    break;
-                }
-                $search = $found + 1;
-            }
-            if ($found !== false && ($best === null || $found < $best)) {
-                $best = $found;
-                $bestName = $name;
-            }
+        if (substr($html, $start + 4, 1) === '>') {
+            return $start + 5;
+        }
+        if (substr($html, $start + 4, 2) === '->') {
+            return $start + 6;
+        }
+        $a = strpos($html, '-->', $start + 4);
+        $b = strpos($html, '--!>', $start + 4);
+        if ($a === false && $b === false) {
+            return strlen($html);
+        }
+        if ($b === false || ($a !== false && $a < $b)) {
+            return $a + 3;
         }
 
-        return [$best, $bestName];
+        return $b + 4;
     }
 
     /**
-     * Offset just past the ">" that ends the start tag at $start, honouring quoted attribute values
+     * Reads a tag from its name (at $i) to just past its ">", like a browser's tokenizer: attributes are
+     * separated by whitespace or "/", a value is quoted only when a quote opens it, unquoted values run to
+     * whitespace or ">". Attribute names are lower-cased, values entity-decoded, the first of a name wins.
+     *
+     * @return array{name: string, attrs: array<string, string>, end: int}|null Null when the input ends first
      */
-    protected function startTagEnd(string $html, int $start): ?int
+    protected function scanTag(string $html, int $i): ?array
     {
         $length = strlen($html);
-        $quote = null;
-        for ($i = $start + 1; $i < $length; $i++) {
-            $char = $html[$i];
-            if ($quote !== null) {
-                if ($char === $quote) {
-                    $quote = null;
-                }
-            } elseif ($char === '"' || $char === "'") {
-                $quote = $char;
-            } elseif ($char === '>') {
-                return $i + 1;
-            } elseif ($char === '<') {
-                # Unquoted "<" before the end: the tag was cut off
+        $nameLength = strcspn($html, self::WHITESPACE . '/>', $i);
+        $name = strtolower(substr($html, $i, $nameLength));
+        $i += $nameLength;
+        $attrs = [];
+
+        while (true) {
+            $i += strspn($html, self::WHITESPACE . '/', $i);
+            if ($i >= $length) {
                 return null;
             }
+            if ($html[$i] === '>') {
+                return ['name' => $name, 'attrs' => $attrs, 'end' => $i + 1];
+            }
+            # An attribute name may start with "=" (a parse error browsers accept)
+            $attrLength = 1 + strcspn($html, self::WHITESPACE . '/>=', $i + 1);
+            $attr = strtolower(substr($html, $i, $attrLength));
+            $i += $attrLength;
+            $i += strspn($html, self::WHITESPACE, $i);
+            $value = '';
+            if (($html[$i] ?? '') === '=') {
+                $i++;
+                $i += strspn($html, self::WHITESPACE, $i);
+                $quote = $html[$i] ?? '';
+                if ($quote === '"' || $quote === "'") {
+                    $close = strpos($html, $quote, $i + 1);
+                    if ($close === false) {
+                        return null;
+                    }
+                    $value = substr($html, $i + 1, $close - $i - 1);
+                    $i = $close + 1;
+                } else {
+                    $valueLength = strcspn($html, self::WHITESPACE . '>', $i);
+                    $value = substr($html, $i, $valueLength);
+                    $i += $valueLength;
+                }
+            }
+            if (!array_key_exists($attr, $attrs)) {
+                $attrs[$attr] = html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            }
+        }
+    }
+
+    /**
+     * Offset just past the end tag </$name ...> at or after $from, or null when there is none. The name must
+     * end there ("</scripts>" does not close a script).
+     */
+    protected function endTagEnd(string $html, string $name, int $from): ?int
+    {
+        $needle = '</' . $name;
+        while (($found = stripos($html, $needle, $from)) !== false) {
+            $after = $html[$found + strlen($needle)] ?? '';
+            if ($after === '' || strpbrk($after, self::WHITESPACE . '/>') !== false) {
+                $gt = strpos($html, '>', $found + strlen($needle));
+
+                return $gt === false ? strlen($html) : $gt + 1;
+            }
+            $from = $found + 1;
         }
 
         return null;
@@ -206,19 +278,20 @@ class IframeRewriter
     }
 
     /**
-     * Gate markup for one iframe start tag, or null when it is not a recognised YouTube/Vimeo embed
+     * Gate markup for one iframe (its attributes), or null when it is not a YouTube/Vimeo embed
+     *
+     * @param array<string, string> $attrs
      */
-    protected function gateFor(string $tag): ?string
+    protected function gateFor(array $attrs): ?string
     {
-        $iframe = $this->parseTag($tag);
-        if (!$iframe) {
+        $src = trim($attrs['src'] ?? '');
+        if ($src === '') {
             return null;
         }
-        $src = html_entity_decode($iframe->getAttribute('src'), ENT_QUOTES | ENT_HTML5);
         $options = [
-            'title' => $iframe->getAttribute('title'),
-            'width' => $iframe->getAttribute('width'),
-            'height' => $iframe->getAttribute('height'),
+            'title' => $attrs['title'] ?? '',
+            'width' => $attrs['width'] ?? '',
+            'height' => $attrs['height'] ?? '',
             'requirements' => $this->includeRequirements,
         ];
         $ref = VideoRef::fromUrl($src);
@@ -235,24 +308,5 @@ class IframeRewriter
         }
 
         return null;
-    }
-
-    protected function parseTag(string $tag): ?DOMElement
-    {
-        $doc = new DOMDocument();
-        $previous = libxml_use_internal_errors(true);
-        # The meta charset makes libxml read the bytes as UTF-8 instead of Latin-1
-        $loaded = $doc->loadHTML(
-            '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>' . $tag . '</iframe></body></html>',
-            LIBXML_NONET
-        );
-        libxml_clear_errors();
-        libxml_use_internal_errors($previous);
-        if (!$loaded) {
-            return null;
-        }
-        $iframe = $doc->getElementsByTagName('iframe')->item(0);
-
-        return $iframe instanceof DOMElement && $iframe->hasAttribute('src') ? $iframe : null;
     }
 }
