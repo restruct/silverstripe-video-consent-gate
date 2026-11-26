@@ -35,4 +35,27 @@ class IpGuardTest extends SapphireTest
             $this->assertFalse(IpGuard::isPublic($ip), $ip);
         }
     }
+
+    public function testSpecialPurposeIpv6RangesAreRejected(): void
+    {
+        foreach ([
+            # IPv4-translated (SIIT), local-use NAT64, benchmarking, ORCHID and ORCHIDv2, documentation, SRv6 SIDs
+            '::ffff:0:a00:1', '::ffff:0:808:808', '64:ff9b:1::1', '64:ff9b:1:ffff::8.8.8.8', '2001:2::1', '2001:2:0:ffff::1',
+            '2001:10::1', '2001:1f:ffff::1', '2001:20::1', '2001:2f:ffff::1', '3fff::1', '3fff:fff::1', '5f00::1',
+            # well-known NAT64 and 6to4 carrying a private or loopback IPv4 address
+            '64:ff9b::a00:1', '64:ff9b::7f00:1', '2002:a00:1::1', '2002:7f00:1::1', '2002:c0a8:101::1',
+        ] as $ip) {
+            $this->assertFalse(IpGuard::isPublic($ip), $ip);
+        }
+    }
+
+    public function testEmbeddedPublicIpv4IsJudgedByThatAddress(): void
+    {
+        # NAT64 and 6to4 of a public address are as public as the address itself
+        $this->assertTrue(IpGuard::isPublic('64:ff9b::808:808'));
+        $this->assertTrue(IpGuard::isPublic('2002:808:808::1'));
+        # Just outside the blocked ranges
+        $this->assertTrue(IpGuard::isPublic('2001:30::1'));
+        $this->assertTrue(IpGuard::isPublic('2001:4860:4860::8888'));
+    }
 }
