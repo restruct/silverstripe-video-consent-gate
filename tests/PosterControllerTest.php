@@ -2,17 +2,14 @@
 
 namespace Restruct\Silverstripe\VideoConsentGate\Tests;
 
-use GuzzleHttp\Client;
-use GuzzleHttp\ClientInterface;
-use GuzzleHttp\Handler\MockHandler;
-use GuzzleHttp\HandlerStack;
-use GuzzleHttp\Middleware;
-use GuzzleHttp\Psr7\Response;
 use Psr\SimpleCache\CacheInterface;
 use Restruct\Silverstripe\VideoConsentGate\Control\PosterController;
 use Restruct\Silverstripe\VideoConsentGate\Net\HostResolver;
+use Restruct\Silverstripe\VideoConsentGate\Net\HttpTransport;
+use Restruct\Silverstripe\VideoConsentGate\Net\TransportResponse;
 use Restruct\Silverstripe\VideoConsentGate\Poster\PosterFetcher;
 use Restruct\Silverstripe\VideoConsentGate\Tests\Support\FakeResolver;
+use Restruct\Silverstripe\VideoConsentGate\Tests\Support\FakeTransport;
 use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Dev\FunctionalTest;
@@ -23,7 +20,8 @@ use Symfony\Component\Cache\Psr16Cache;
  * The poster endpoint is the one place this module makes server-side requests, so it is SSRF-sensitive:
  * these tests pin down that only well-formed ids reach upstream, only fixed hosts are contacted, redirects
  * are never followed, non-images and oversized bodies are refused, and hosts resolving to private
- * addresses are never connected to. The HTTP client and the DNS resolver are both doubles: no network.
+ * addresses are never connected to. The transport and the DNS resolver are both doubles: no network. The real
+ * curl transport is tested against a local server in CurlTransportTest.
  */
 class PosterControllerTest extends FunctionalTest
 {
@@ -32,10 +30,7 @@ class PosterControllerTest extends FunctionalTest
 
     private const YT_ID = 'dQw4w9WgXcQ';
 
-    private MockHandler $mock;
-
-    /** @var array<int, array{request: \Psr\Http\Message\RequestInterface, options: array}> */
-    private array $history = [];
+    private FakeTransport $transport;
 
     private FakeResolver $resolver;
 
@@ -45,10 +40,8 @@ class PosterControllerTest extends FunctionalTest
     {
         parent::setUp();
 
-        $this->mock = new MockHandler();
-        $stack = HandlerStack::create($this->mock);
-        $stack->push(Middleware::history($this->history));
-        Injector::inst()->registerService(new Client(['handler' => $stack]), ClientInterface::class . '.VideoConsentGate');
+        $this->transport = new FakeTransport();
+        Injector::inst()->registerService($this->transport, HttpTransport::class);
 
         $this->resolver = new FakeResolver();
         Injector::inst()->registerService($this->resolver, HostResolver::class);
@@ -76,13 +69,13 @@ class PosterControllerTest extends FunctionalTest
     /** @return string[] */
     private function requestedUrls(): array
     {
-        return array_map(fn ($entry) => (string) $entry['request']->getUri(), $this->history);
+        return array_column($this->transport->calls, 'url');
     }
 
     public function testUnknownProviderIs404(): void
     {
         $this->assertSame(404, $this->get('videoposter/dailymotion/' . self::YT_ID)->getStatusCode());
-        $this->assertSame([], $this->history);
+        $this->assertSame([], $this->transport->calls);
     }
 
     public function testMalformedIdsAre404WithoutAnyUpstreamRequest(): void
@@ -100,13 +93,13 @@ class PosterControllerTest extends FunctionalTest
         foreach ($bad as $url) {
             $this->assertSame(404, $this->get($url)->getStatusCode(), $url);
         }
-        $this->assertSame([], $this->history);
+        $this->assertSame([], $this->transport->calls);
         $this->assertSame([], $this->resolver->asked);
     }
 
     public function testYouTubePosterIsFetchedFromTheFixedHostAndServedWithLongCache(): void
     {
-        $this->mock->append(new Response(200, ['Content-Type' => 'image/png'], self::png()));
+        $this->transport->append(new TransportResponse(200, 'image/png', self::png()));
 
         $response = $this->get('videoposter/youtube/' . self::YT_ID);
 
@@ -118,24 +111,24 @@ class PosterControllerTest extends FunctionalTest
         $this->assertSame(['https://i.ytimg.com/vi/' . self::YT_ID . '/maxresdefault.jpg'], $this->requestedUrls());
     }
 
-    public function testRequestIsPinnedToTheCheckedAddressAndRefusesRedirects(): void
+    public function testRequestIsPinnedToTheCheckedAddressWithLimits(): void
     {
-        $this->mock->append(new Response(200, ['Content-Type' => 'image/png'], self::png()));
+        $this->transport->append(new TransportResponse(200, 'image/png', self::png()));
         $this->get('videoposter/youtube/' . self::YT_ID);
 
-        $options = $this->history[0]['options'];
-        $this->assertFalse($options['allow_redirects']);
-        $this->assertGreaterThan(0, $options['connect_timeout']);
-        $this->assertGreaterThan(0, $options['timeout']);
-        # DNS rebinding: curl must connect to the address that passed the check, not resolve again
-        $this->assertSame(['i.ytimg.com:443:93.184.215.14'], $options['curl'][CURLOPT_RESOLVE]);
+        $call = $this->transport->calls[0];
+        # DNS rebinding: the transport must connect to the address that passed the check
+        $this->assertSame('93.184.215.14', $call['ip']);
+        $this->assertGreaterThan(0, $call['limits']['connect_timeout']);
+        $this->assertGreaterThan(0, $call['limits']['timeout']);
+        $this->assertSame(Config::inst()->get(PosterFetcher::class, 'max_bytes'), $call['limits']['max_bytes']);
     }
 
     public function testMissingMaxresFallsBackToHqdefault(): void
     {
-        $this->mock->append(
-            new Response(404, ['Content-Type' => 'text/html'], 'not found'),
-            new Response(200, ['Content-Type' => 'image/png'], self::png())
+        $this->transport->append(
+            new TransportResponse(404, 'text/html', 'not found'),
+            new TransportResponse(200, 'image/png', self::png())
         );
 
         $response = $this->get('videoposter/youtube/' . self::YT_ID);
@@ -149,23 +142,23 @@ class PosterControllerTest extends FunctionalTest
 
     public function testSecondViewIsServedFromCacheWithoutUpstreamRequest(): void
     {
-        $this->mock->append(new Response(200, ['Content-Type' => 'image/png'], self::png()));
+        $this->transport->append(new TransportResponse(200, 'image/png', self::png()));
         $this->get('videoposter/youtube/' . self::YT_ID);
-        $this->assertCount(1, $this->history);
+        $this->assertCount(1, $this->transport->calls);
 
         # Nothing queued: any upstream call would now fail and turn into the placeholder
         $response = $this->get('videoposter/youtube/' . self::YT_ID);
 
         $this->assertSame(self::png(), $response->getBody());
-        $this->assertCount(1, $this->history);
+        $this->assertCount(1, $this->transport->calls);
     }
 
     public function testNonImageUpstreamServesThePlaceholderWithShortCache(): void
     {
         # Both qualities answer HTML, one with an honest type, one claiming to be an image
-        $this->mock->append(
-            new Response(200, ['Content-Type' => 'text/html'], '<html>login</html>'),
-            new Response(200, ['Content-Type' => 'image/jpeg'], '<html>not a jpeg</html>')
+        $this->transport->append(
+            new TransportResponse(200, 'text/html', '<html>login</html>'),
+            new TransportResponse(200, 'image/jpeg', '<html>not a jpeg</html>')
         );
 
         $response = $this->get('videoposter/youtube/' . self::YT_ID);
@@ -179,9 +172,9 @@ class PosterControllerTest extends FunctionalTest
     public function testSvgIsNotAnAcceptedPosterType(): void
     {
         $svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
-        $this->mock->append(
-            new Response(200, ['Content-Type' => 'image/svg+xml'], $svg),
-            new Response(200, ['Content-Type' => 'image/svg+xml'], $svg)
+        $this->transport->append(
+            new TransportResponse(200, 'image/svg+xml', $svg),
+            new TransportResponse(200, 'image/svg+xml', $svg)
         );
 
         $this->assertSame(self::placeholder(), $this->get('videoposter/youtube/' . self::YT_ID)->getBody());
@@ -191,9 +184,9 @@ class PosterControllerTest extends FunctionalTest
     {
         Config::modify()->set(PosterFetcher::class, 'max_bytes', 100);
         $big = self::png() . str_repeat("\0", 200);
-        $this->mock->append(
-            new Response(200, ['Content-Type' => 'image/png'], $big),
-            new Response(200, ['Content-Type' => 'image/png'], $big)
+        $this->transport->append(
+            new TransportResponse(200, 'image/png', $big),
+            new TransportResponse(200, 'image/png', $big)
         );
 
         $this->assertSame(self::placeholder(), $this->get('videoposter/youtube/' . self::YT_ID)->getBody());
@@ -201,9 +194,9 @@ class PosterControllerTest extends FunctionalTest
 
     public function testRedirectIsNotFollowed(): void
     {
-        $this->mock->append(
-            new Response(302, ['Location' => 'http://169.254.169.254/latest/meta-data/']),
-            new Response(301, ['Location' => 'https://attacker.example/poster.png'])
+        $this->transport->append(
+            new TransportResponse(302, '', ''),
+            new TransportResponse(301, '', '')
         );
 
         $response = $this->get('videoposter/youtube/' . self::YT_ID);
@@ -212,13 +205,13 @@ class PosterControllerTest extends FunctionalTest
         foreach ($this->requestedUrls() as $url) {
             $this->assertStringStartsWith('https://i.ytimg.com/', $url);
         }
-        $this->assertCount(2, $this->history);
+        $this->assertCount(2, $this->transport->calls);
     }
 
     public function testHostResolvingToAPrivateAddressIsNeverContacted(): void
     {
         foreach (['10.0.0.7', '127.0.0.1', '169.254.169.254', '::1', 'fd00::1', '100.64.0.1'] as $ip) {
-            $this->history = [];
+            $this->transport->calls = [];
             $this->cache->clear();
             # A mix of a public and a private answer is refused too: the client may pick either
             $this->resolver = new FakeResolver(['i.ytimg.com' => ['93.184.215.14', $ip]]);
@@ -228,30 +221,30 @@ class PosterControllerTest extends FunctionalTest
             $response = $this->get('videoposter/youtube/' . self::YT_ID);
 
             $this->assertSame(self::placeholder(), $response->getBody(), $ip);
-            $this->assertSame([], $this->history, $ip);
+            $this->assertSame([], $this->transport->calls, $ip);
         }
     }
 
     public function testFailureIsCachedBrieflySoADeadIdDoesNotHammerUpstream(): void
     {
-        $this->mock->append(
-            new Response(404, [], ''),
-            new Response(404, [], '')
+        $this->transport->append(
+            new TransportResponse(404, '', ''),
+            new TransportResponse(404, '', '')
         );
 
         $this->get('videoposter/youtube/' . self::YT_ID);
         $this->get('videoposter/youtube/' . self::YT_ID);
 
-        $this->assertCount(2, $this->history);
+        $this->assertCount(2, $this->transport->calls);
     }
 
     public function testVimeoUnlistedUsesOembedWithHashThenTheCdnThumbnail(): void
     {
-        $this->mock->append(
-            new Response(200, ['Content-Type' => 'application/json'], json_encode([
+        $this->transport->append(
+            new TransportResponse(200, 'application/json', json_encode([
                 'thumbnail_url' => 'https://i.vimeocdn.com/video/123456-abc-d_1280',
             ])),
-            new Response(200, ['Content-Type' => 'image/png'], self::png())
+            new TransportResponse(200, 'image/png', self::png())
         );
 
         $response = $this->get('videoposter/vimeo/76979871?h=ab12cd34ef');
@@ -274,13 +267,13 @@ class PosterControllerTest extends FunctionalTest
             'https://user@i.vimeocdn.com/video/1.jpg',
             'https://i.vimeocdn.com:8443/video/1.jpg',
         ] as $i => $thumb) {
-            $this->history = [];
-            $this->mock->append(new Response(200, ['Content-Type' => 'application/json'], json_encode(['thumbnail_url' => $thumb])));
+            $this->transport->calls = [];
+            $this->transport->append(new TransportResponse(200, 'application/json', json_encode(['thumbnail_url' => $thumb])));
 
             $response = $this->get('videoposter/vimeo/' . (1000 + $i));
 
             $this->assertSame(self::placeholder(), $response->getBody(), $thumb);
-            $this->assertCount(1, $this->history, $thumb);
+            $this->assertCount(1, $this->transport->calls, $thumb);
         }
     }
 
