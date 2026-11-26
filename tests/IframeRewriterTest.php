@@ -30,7 +30,8 @@ class IframeRewriterTest extends SapphireTest
         $this->assertStringNotContainsString('<iframe', $out);
         $this->assertStringContainsString('<lite-youtube', $out);
         $this->assertStringContainsString('videoid="dQw4w9WgXcQ"', $out);
-        $this->assertStringContainsString('videotitle="Our &quot;intro&quot;"', $out);
+        # Quotes and angle brackets never reach a title attribute: the players read it back decoded
+        $this->assertStringContainsString('videotitle="Our &#039;intro&#039;"', $out);
         $this->assertStringStartsWith('<p>Before</p>', $out);
         $this->assertStringEndsWith('<p>After</p>', $out);
         # 560x315 is 16:9: no ratio override

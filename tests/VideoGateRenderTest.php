@@ -40,15 +40,36 @@ class VideoGateRenderTest extends SapphireTest
         $this->assertMatchesRegularExpression('/<lite-youtube[^>]*\bnocookie\b/', $html);
         $this->assertStringContainsString('params="modestbranding=2&amp;rel=0"', $html);
         $this->assertStringContainsString('posterquality="maxresdefault"', $html);
-        # Title is escaped wherever it lands
-        $this->assertStringContainsString('videotitle="Intro &amp; &lt;Demo&gt;"', $html);
+        # Angle brackets and double quotes are taken out of titles (the players read the attribute back
+        # decoded and some build HTML from it); & stays and is escaped
+        $this->assertStringContainsString('videotitle="Intro &amp; Demo"', $html);
         $this->assertStringNotContainsString('<Demo>', $html);
+        # lite-youtube must not build its noscript copy (an HTML string with the title in it)
+        $this->assertMatchesRegularExpression('/<lite-youtube[^>]*\bdisablenoscript\b/', $html);
         # Self-hosted poster, never the provider's image host
         $this->assertStringContainsString('src="' . PosterController::posterLink('youtube', 'dQw4w9WgXcQ') . '"', $html);
         $this->assertStringContainsString('data-vcg-play', $html);
         $this->assertStringContainsString('This video is played via YouTube. YouTube may set cookies.', $html);
         $this->assertStringContainsString('Play video', $html);
         $this->assertNoProviderRequestBeforeConsent($html);
+    }
+
+    public function testTitlesAreCleanedForAttributes(): void
+    {
+        $html = self::html(VideoGate::forUrl('https://youtu.be/dQw4w9WgXcQ', ['title' => "x\" onload=\"alert(1)\" <b>\x07bold</b>"]));
+
+        $this->assertStringContainsString('videotitle="x&#039; onload=&#039;alert(1)&#039; bbold/b"', $html);
+        $this->assertStringNotContainsString('onload="', $html);
+    }
+
+    public function testNonUtf8TitlesBecomeValidUtf8(): void
+    {
+        # Latin-1 "Caf\xe9" and a broken sequence
+        $html = self::html(VideoGate::forUrl('https://youtu.be/dQw4w9WgXcQ', ['title' => "Caf\xe9 \xff\xfe end"]));
+
+        $this->assertTrue(mb_check_encoding($html, 'UTF-8'));
+        $this->assertStringContainsString('videotitle="Caf', $html);
+        $this->assertStringContainsString('end"', $html);
     }
 
     public function testVimeoUnlistedMarkup(): void
