@@ -5,6 +5,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-26
+
 ### Added
 
 - Poster endpoint (`/videoposter/youtube|vimeo/<id>`): server-side fetch from fixed hosts, strict ids, no redirects,
