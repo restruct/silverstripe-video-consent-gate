@@ -147,4 +147,35 @@ class VideoRefTest extends SapphireTest
             $this->assertSame($start, VideoRef::fromUrl($url)?->start, $url);
         }
     }
+
+    public function testUrlsAreNormalisedLikeBrowsersDo(): void
+    {
+        foreach ([
+            'https:\\\\www.youtube.com\\embed\\dQw4w9WgXcQ',
+            'https:www.youtube.com/embed/dQw4w9WgXcQ',
+            'HTTPS:/\\www.youtube.com/embed/dQw4w9WgXcQ',
+            'https://www.youtube.com./embed/dQw4w9WgXcQ',
+            'https://www.%79outube.com/embed/dQw4w9WgXcQ',
+            "https://www.you\ntube.com/embed/dQw4w9WgXcQ",
+            "\x00 https://youtu.be/dQw4w9WgXcQ \x1f",
+        ] as $url) {
+            $this->assertSame('dQw4w9WgXcQ', VideoRef::fromUrl($url)?->id, json_encode($url));
+        }
+    }
+
+    public function testProviderMentionsAreRecognisedForFailingClosed(): void
+    {
+        foreach ([
+            'https://music.youtube.com/watch?v=x' => 'youtube',
+            'https://youtube.googleapis.com/v/x' => 'youtube',
+            'https://youtube.com.evil.example/' => 'youtube',
+            'https://i.ytimg.com/x' => 'youtube',
+            'https://example.com/?u=https%3A%2F%2Fyoutu.be%2Fx' => 'youtube',
+            'https://vimeo.com/showcase/1' => 'vimeo',
+            'https://f.vimeocdn.com/x' => 'vimeo',
+        ] as $url => $provider) {
+            $this->assertSame($provider, VideoRef::isProviderUrl($url), $url);
+        }
+        $this->assertNull(VideoRef::isProviderUrl('https://example.com/video'));
+    }
 }

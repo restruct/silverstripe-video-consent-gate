@@ -78,8 +78,7 @@ class IframeRewriterTest extends SapphireTest
     {
         $in = '<p class=x>Unquoted &amp; odd<br>markup</p>'
             . '<iframe src="https://www.google.com/maps/embed?pb=1" width="600"></iframe>'
-            . '<iframe src="https://youtube.com.evil.example/embed/dQw4w9WgXcQ"></iframe>'
-            . '<iframe srcdoc="<p>youtube.com/embed/dQw4w9WgXcQ</p>"></iframe>';
+            . '<iframe src="https://example.com/embed/x" title="other"></iframe>';
 
         $this->assertSame($in, $this->rewriter->rewrite($in));
     }
@@ -270,5 +269,70 @@ class IframeRewriterTest extends SapphireTest
 
         $this->assertTrue(str_contains($out, 'videoid="dQw4w9WgXcQ"'), 'gated');
         $this->assertLessThan(0.5, $elapsed, sprintf('took %.2fs', $elapsed));
+    }
+
+    /**
+     * Browsers repair sloppy URLs before loading them; the filter has to see the same host the browser will
+     * load. Behaviour changed on purpose (re-review 2): look-alike hosts and srcdoc mentioning a provider used
+     * to be left untouched, they are now gated (fail closed).
+     */
+    public function testSloppyProviderUrlsAreGatedLikeTheBrowserReadsThem(): void
+    {
+        foreach ([
+            'https:\\\\www.youtube.com\\embed\\dQw4w9WgXcQ',
+            'https:www.youtube.com/embed/dQw4w9WgXcQ',
+            'https:/\\www.youtube.com/embed/dQw4w9WgXcQ',
+            'https://www.youtube.com./embed/dQw4w9WgXcQ',
+            'https://www.%79outube.com/embed/dQw4w9WgXcQ',
+            "https://www.you\ttube.com/embed/dQw4w9WgXcQ",
+            ' //www.youtube-nocookie.com/embed/dQw4w9WgXcQ ',
+        ] as $src) {
+            $out = $this->rewriter->rewrite('<iframe src="' . htmlspecialchars($src) . '"></iframe>');
+            $this->assertStringContainsString('videoid="dQw4w9WgXcQ"', $out, $src);
+            $this->assertStringNotContainsString('<iframe', $out, $src);
+        }
+    }
+
+    public function testAnyIframeMentioningAProviderIsGated(): void
+    {
+        foreach ([
+            'https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVM',
+            'https://youtube.googleapis.com/v/dQw4w9WgXcQ',
+            'https://youtube.com.evil.example/embed/dQw4w9WgXcQ',
+            'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+            'https://vimeo.com/showcase/123456/embed',
+            'https://proxy.example/?u=https%3A%2F%2Fwww.youtube.com%2Fembed%2FdQw4w9WgXcQ',
+        ] as $src) {
+            $out = $this->rewriter->rewrite('<iframe src="' . htmlspecialchars($src) . '"></iframe>');
+            $this->assertStringNotContainsString('<iframe', $out, $src);
+            $this->assertStringContainsString('data-vcg', $out, $src);
+        }
+    }
+
+    public function testSrcdocMentioningAProviderIsGatedWithoutALink(): void
+    {
+        $out = $this->rewriter->rewrite('<iframe srcdoc="&lt;iframe src=https://www.youtube.com/embed/dQw4w9WgXcQ&gt;" src="/local"></iframe>');
+
+        $this->assertStringNotContainsString('<iframe', $out);
+        $this->assertStringContainsString('data-vcg-external', $out);
+        $this->assertStringNotContainsString('href=', $out);
+    }
+
+    /**
+     * Re-review 5: the link-out href is rebuilt from the parsed URL and only offered for a provider host
+     */
+    public function testLinkOutHrefIsRebuiltAndOnlyForProviderHosts(): void
+    {
+        $out = $this->rewriter->rewrite('<iframe src="https://evil.example\\@www.youtube.com/embed/live_stream?channel=UCx"></iframe>');
+        $this->assertStringNotContainsString('<iframe', $out);
+        $this->assertStringNotContainsString('evil.example', $out);
+        $this->assertStringNotContainsString('\\', $out);
+        $this->assertStringNotContainsString('href=', $out);
+
+        $out = $this->rewriter->rewrite('<iframe src="https://user:pw@www.youtube.com:8443/embed/live_stream?channel=UCx#frag"></iframe>');
+        $this->assertStringContainsString('href="https://www.youtube.com/embed/live_stream?channel=UCx"', $out);
+
+        $out = $this->rewriter->rewrite('<iframe src="https://youtube.com.evil.example/embed/live_stream"></iframe>');
+        $this->assertStringNotContainsString('href=', $out);
     }
 }
