@@ -1,0 +1,7 @@
+# Left out of dist installs: a site needs src/, _config/, templates/, lang/ and client/dist/ only
+/tests export-ignore
+/.github export-ignore
+/.gitattributes export-ignore
+/.editorconfig export-ignore
+# Vendored third-party builds: not ours to diff
+/client/dist/vendor/** linguist-vendored
