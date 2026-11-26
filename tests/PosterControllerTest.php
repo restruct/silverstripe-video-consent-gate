@@ -11,6 +11,11 @@ use Restruct\Silverstripe\VideoConsentGate\Poster\PosterFetcher;
 use Restruct\Silverstripe\VideoConsentGate\Tests\Support\FakeResolver;
 use Restruct\Silverstripe\VideoConsentGate\Tests\Support\FakeTransport;
 use SilverStripe\Core\Config\Config;
+use SilverStripe\Core\Environment;
+use SilverStripe\Core\Kernel;
+use Psr\Log\AbstractLogger;
+use Psr\Log\LoggerInterface;
+use Restruct\Silverstripe\VideoConsentGate\Model\VideoGateSecret;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Dev\FunctionalTest;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
@@ -36,6 +41,8 @@ class PosterControllerTest extends FunctionalTest
 
     private CacheInterface $cache;
 
+    private ArrayAdapter $cacheStore;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -46,8 +53,13 @@ class PosterControllerTest extends FunctionalTest
         $this->resolver = new FakeResolver();
         Injector::inst()->registerService($this->resolver, HostResolver::class);
 
-        $this->cache = new Psr16Cache(new ArrayAdapter());
+        $this->cacheStore = new ArrayAdapter();
+        $this->cache = new Psr16Cache($this->cacheStore);
         Injector::inst()->registerService($this->cache, CacheInterface::class . '.VideoConsentGatePoster');
+
+        # Each test resolves the signing secret afresh (it is memoised per process)
+        PosterController::resetSigningSecret();
+        Environment::setEnv('SS_VIDEO_CONSENT_GATE_SECRET', '');
 
         # The fetcher holds the client and resolver: make sure each test gets one built from the doubles above
         Injector::inst()->unregisterNamedObject(PosterFetcher::class);
@@ -294,7 +306,11 @@ class PosterControllerTest extends FunctionalTest
         $this->assertStringStartsWith('/media/poster/vimeo/42?h=ab12&s=', PosterController::posterLink('vimeo', '42', 'ab12'));
     }
 
-    public function testUnsignedOrWronglySignedRequestsAre404WithoutUpstreamRequest(): void
+    /**
+     * Behaviour changed on purpose (re-review 3): a bad or missing signature now gets the neutral placeholder
+     * with a short cache lifetime instead of a 404, still without upstream request or cache write.
+     */
+    public function testUnsignedOrWronglySignedRequestsGetThePlaceholderWithoutUpstreamRequestOrCacheWrite(): void
     {
         $good = self::url('youtube', self::YT_ID);
         parse_str((string) parse_url($good, PHP_URL_QUERY), $query);
@@ -309,9 +325,13 @@ class PosterControllerTest extends FunctionalTest
             # The hash is covered by the signature too
             'videoposter/vimeo/76979871?h=ab12cd34ef&s=' . PosterController::signature('vimeo', '76979871'),
         ] as $url) {
-            $this->assertSame(404, $this->get($url)->getStatusCode(), $url);
+            $response = $this->get($url);
+            $this->assertSame(200, $response->getStatusCode(), $url);
+            $this->assertSame(self::placeholder(), $response->getBody(), $url);
+            $this->assertStringContainsString('max-age=' . Config::inst()->get(PosterController::class, 'failure_max_age'), $response->getHeader('Cache-Control'), $url);
         }
         $this->assertSame([], $this->transport->calls);
+        $this->assertSame([], $this->cacheStore->getValues());
     }
 
     public function testSignatureDependsOnTheSecret(): void
@@ -325,7 +345,73 @@ class PosterControllerTest extends FunctionalTest
         $this->assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $one);
         # A link made with secret "one" no longer works once the secret is "two"
         $this->transport->append(new TransportResponse(200, 'image/png', self::png()));
-        $this->assertSame(404, $this->get('videoposter/youtube/' . self::YT_ID . '?s=' . $one)->getStatusCode());
-        $this->assertSame(200, $this->get(self::url('youtube', self::YT_ID))->getStatusCode());
+        $this->assertSame(self::placeholder(), $this->get('videoposter/youtube/' . self::YT_ID . '?s=' . $one)->getBody());
+        $this->assertSame(self::png(), $this->get(self::url('youtube', self::YT_ID))->getBody());
+    }
+
+    public function testWithoutConfigOrEnvASecretIsGeneratedOnceAndStoredInTheDatabase(): void
+    {
+        $this->assertSame(0, VideoGateSecret::get()->count());
+
+        $first = PosterController::signature('youtube', self::YT_ID);
+        $stored = VideoGateSecret::get()->first();
+        $this->assertSame(1, VideoGateSecret::get()->count());
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $stored->Secret);
+
+        # Another process (or server, or release) reads the same secret back
+        PosterController::resetSigningSecret();
+        $this->assertSame($first, PosterController::signature('youtube', self::YT_ID));
+        $this->assertSame(1, VideoGateSecret::get()->count());
+        $this->assertSame(substr(hash_hmac('sha256', 'youtube|' . self::YT_ID . '|', (string) $stored->Secret), 0, 32), $first);
+    }
+
+    public function testSecretIsNeverDerivedFromInstallSettings(): void
+    {
+        $derived = substr(hash_hmac('sha256', 'youtube|' . self::YT_ID . '|', hash('sha256', implode('|', [
+            'video-consent-gate', BASE_PATH,
+            (string) Environment::getEnv('SS_DATABASE_SERVER'), (string) Environment::getEnv('SS_DATABASE_NAME'),
+            (string) Environment::getEnv('SS_DATABASE_USERNAME'), (string) Environment::getEnv('SS_DATABASE_PASSWORD'),
+        ]))), 0, 32);
+
+        $this->assertNotSame($derived, PosterController::signature('youtube', self::YT_ID));
+    }
+
+    public function testConfigBeatsEnvBeatsDatabase(): void
+    {
+        $fromDb = PosterController::signature('youtube', self::YT_ID);
+
+        Environment::setEnv('SS_VIDEO_CONSENT_GATE_SECRET', 'from-env');
+        PosterController::resetSigningSecret();
+        $fromEnv = PosterController::signature('youtube', self::YT_ID);
+        $this->assertSame(substr(hash_hmac('sha256', 'youtube|' . self::YT_ID . '|', 'from-env'), 0, 32), $fromEnv);
+
+        Config::modify()->set(PosterController::class, 'signing_secret', 'from-config');
+        PosterController::resetSigningSecret();
+        $this->assertSame(substr(hash_hmac('sha256', 'youtube|' . self::YT_ID . '|', 'from-config'), 0, 32), PosterController::signature('youtube', self::YT_ID));
+        $this->assertNotSame($fromDb, $fromEnv);
+    }
+
+    public function testLiveModeWithoutConfiguredSecretLogsANotice(): void
+    {
+        $logger = new class extends AbstractLogger {
+            public array $records = [];
+
+            public function log($level, $message, array $context = []): void
+            {
+                $this->records[] = [$level, (string) $message];
+            }
+        };
+        Injector::inst()->registerService($logger, LoggerInterface::class);
+        $kernel = Injector::inst()->get(Kernel::class);
+        $previous = $kernel->getEnvironment();
+        $kernel->setEnvironment('live');
+        try {
+            PosterController::signature('youtube', self::YT_ID);
+        } finally {
+            $kernel->setEnvironment($previous);
+        }
+
+        $notices = array_filter($logger->records, fn ($r) => $r[0] === 'notice' && str_contains($r[1], 'SS_VIDEO_CONSENT_GATE_SECRET'));
+        $this->assertCount(1, $notices);
     }
 }
