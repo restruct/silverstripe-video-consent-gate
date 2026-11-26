@@ -128,11 +128,19 @@ Restruct\Silverstripe\VideoConsentGate\Filter\IframeFilterMiddleware:
 It only rewrites `text/html` responses of front-end requests; JSON, XML, files, the CMS and dev tools pass through
 untouched, and so does any HTML without a YouTube/Vimeo iframe, byte for byte. Each `<iframe>` whose `src` is a
 YouTube (incl. nocookie, playlists) or Vimeo (incl. unlisted hash) embed becomes the gate, keeping its `title` and
-its `width`/`height` aspect ratio; a paragraph that holds nothing but the iframe is replaced along with it. Every
-other iframe, and anything inside `<script>`, `<style>`, `<textarea>`, `<noscript>` or `<template>`, is left
-alone. An iframe on a YouTube/Vimeo host that the lite players cannot show (a channel live stream, a Vimeo event,
-an id this module does not recognise) becomes a placeholder with the same note and a plain link to the provider
-(new window), so it does not load before consent either. Because the middleware runs after the page was rendered, it adds the gate stylesheet before `</head>` and
+its `width`/`height` aspect ratio; a paragraph that holds nothing but the iframe is replaced along with it.
+
+The HTML is read in one forward pass, the way a browser tokenises it as far as it matters here: tags to their
+real end (quotes only open a value right after `=`, `/` separates attributes), comments to `-->`, `<!` and `<?`
+constructs to the first `>`, and the content of `<script>`, `<style>`, `<textarea>`, `<title>`, `<noscript>`,
+`<template>` and similar elements to their end tag; iframes there are left alone. URLs are read the way a browser
+repairs them (`\` as `/`, missing slashes after the scheme, percent-encoded or dotted hosts). The filter **fails
+closed**: any iframe whose `src` (or `srcdoc`, which browsers prefer) mentions youtube, youtu.be, ytimg or vimeo
+and is not a video the lite players can show (a channel live stream, a Vimeo event, a look-alike host, an
+unrecognised id) becomes a placeholder with the same note; it links out to the provider (new window, the URL
+rebuilt from its parsed parts) only when the host really is the provider's. Other iframes are left alone.
+
+Because the middleware runs after the page was rendered, it adds the gate stylesheet before `</head>` and
 the script before `</body>` itself, unless the page already loads the gate script. Running it twice changes
 nothing more.
 
@@ -174,7 +182,7 @@ with a short cache lifetime.
 | `failure_max_age` (browser cache of the placeholder, s) | 600 |
 | `cache_ttl` (server cache of a poster, s) | 2592000 (30 days) |
 | `failure_ttl` (server cache of a failed fetch, s) | 3600 |
-| `signing_secret` | empty: `SS_VIDEO_CONSENT_GATE_SECRET`, else derived (see below) |
+| `signing_secret` | empty: `SS_VIDEO_CONSENT_GATE_SECRET`, else stored in the database (see below) |
 
 | Config (`Restruct\Silverstripe\VideoConsentGate\Poster\PosterFetcher`) | Default |
 |---|---|
@@ -191,11 +199,13 @@ tiny entry per failed fetch; a flush of `TEMP_PATH` empties it and posters are f
 Any PSR-16 cache can be swapped in through the Injector. Nothing is stored in assets.
 
 **Signed links.** Every poster link carries `s=`, an HMAC-SHA256 (first 128 bits, hex) over `provider|id|hash`;
-a request without a valid signature is a 404 before any cache or upstream access. The endpoint therefore only
-fetches posters for videos your own pages link to. The secret is `PosterController.signing_secret`, else the
-environment variable `SS_VIDEO_CONSENT_GATE_SECRET`, else a value derived from the install (base path and
-database settings), which is only as secret as those: **set `SS_VIDEO_CONSENT_GATE_SECRET` in production** (any
-long random string). Changing the secret invalidates links already cached in pages or CDNs.
+a request without a valid signature gets the neutral placeholder (short `failure_max_age`) without any cache or
+upstream access. The endpoint therefore only fetches posters for videos your own pages link to. The secret is,
+in this order: `PosterController.signing_secret`; the environment variable `SS_VIDEO_CONSENT_GATE_SECRET`
+(recommended: any long random string); else a random 32-byte secret generated on first use and stored in the
+database (table `VideoConsentGate_Secret`, one row, created by `dev/build`), so it survives releases and is the
+same on every server. It is never derived from paths or credentials. In live mode without config or env value a
+notice is logged recommending the env var. Changing the secret invalidates links already cached in pages or CDNs.
 
 To move the endpoint, set `url_segment` and add a Director rule for it (the shipped rule for `videoposter` is in
 the YAML block `videoconsentgate-routes`):
@@ -219,7 +229,8 @@ endpoint:
 
 - **No URL comes from the request.** Only a provider name and an id do, validated against strict patterns
   (YouTube: 11 characters `[A-Za-z0-9_-]`; Vimeo: up to 12 digits, optional hash up to 32 alphanumerics), and only
-  with a valid signature (above). Anything else is a 404 without an upstream request.
+  with a valid signature (above). A malformed id or unknown provider is a 404, a bad signature the placeholder;
+  neither causes an upstream request.
 - **Fixed hosts.** Upstream URLs are built on `i.ytimg.com` and `vimeo.com`. The only URL taken from a response,
   Vimeo's `thumbnail_url`, must be `https` on `*.vimeocdn.com`, without port or credentials.
 - **Address check at request time.** The host is resolved (IPv4 through the system resolver, then AAAA) and every
@@ -290,6 +301,14 @@ the vendored files: the player iframe is built with DOM APIs (see "Titles and th
 builds no noscript copy, and lite-vimeo gets the unlisted-video hash for its thumbnail lookup and `dnt=1&autoplay=1`
 for the player. `tests/js/player-sinks.test.mjs` (`node --test tests/js/*.test.mjs`) checks the patches against
 the vendored files.
+
+## Tests
+
+PHPUnit from a host project (see `.github/workflows/ci.yml`), plus `node --test tests/js/*.test.mjs`. No test
+reaches the internet: HTTP is doubled, and the real-curl tests (`CurlTransportTest`, `PinnedPosterFetchTest`) start
+`php -S 127.0.0.2:<port>` themselves, use `*.localhost` hosts (resolved to loopback by curl) and pin every
+connection to 127.0.0.2; they skip when that server cannot start. CI also runs `CurlTransportTest` in a network
+namespace with loopback only, where the runner allows it.
 
 ## Licence
 
