@@ -16,10 +16,12 @@ class EmbedObjectBridgeTest extends SapphireTest
 
     protected function setUp(): void
     {
+        # parent::setUp() must run before skipping: SapphireTest::tearDown() reads state that setUp()
+        # initialises, so a skip thrown first makes tearDown error instead of the test being skipped
+        parent::setUp();
         if (!class_exists(EmbedObject::class)) {
             $this->markTestSkipped('fromholdio/silverstripe-embedfield is not installed');
         }
-        parent::setUp();
     }
 
     public function testExtensionIsApplied(): void
