@@ -10,7 +10,6 @@ use SilverStripe\Dev\SapphireTest;
 use SilverStripe\i18n\i18n;
 use SilverStripe\View\Requirements;
 use SilverStripe\View\SSViewer;
-use SilverStripe\View\ArrayData;
 
 /**
  * What the gate markup must contain: the inert lite element (hidden), a placeholder with the self-hosted
@@ -91,7 +90,9 @@ class VideoGateRenderTest extends SapphireTest
     public function testTemplateHelper(): void
     {
         $tpl = '<div>$VideoGate($URL, $Title)</div>';
-        $model = ArrayData::create(['URL' => 'https://youtu.be/dQw4w9WgXcQ', 'Title' => 'From a template']);
+        # ArrayData moved from SilverStripe\View (5) to SilverStripe\Model (6)
+        $arrayData = class_exists('SilverStripe\\Model\\ArrayData') ? 'SilverStripe\\Model\\ArrayData' : 'SilverStripe\\View\\ArrayData';
+        $model = $arrayData::create(['URL' => 'https://youtu.be/dQw4w9WgXcQ', 'Title' => 'From a template']);
         # SS6 moved string templates to the template engine; SS5 still renders them through SSViewer
         if (class_exists(\SilverStripe\TemplateEngine\SSTemplateEngine::class)) {
             $out = \SilverStripe\TemplateEngine\SSTemplateEngine::create()
@@ -147,7 +148,9 @@ class VideoGateRenderTest extends SapphireTest
         preg_match_all('/\b(?:src|srcset|href|poster|data)\s*=\s*"([^"]*)"/i', $html, $m);
         preg_match_all('/url\(([^)]*)\)/i', $html, $u);
         foreach (array_merge($m[1], $u[1]) as $url) {
-            $this->assertDoesNotMatchRegularExpression('/youtube|ytimg|vimeo|googlevideo/i', html_entity_decode($url), $url);
+            # The host decides where the browser goes; our own poster path may well contain "youtube"
+            $host = (string) parse_url(html_entity_decode(trim($url, '\'" ')), PHP_URL_HOST);
+            $this->assertDoesNotMatchRegularExpression('/youtube|youtu\.be|ytimg|vimeo|googlevideo/i', $host, $url);
         }
     }
 }
