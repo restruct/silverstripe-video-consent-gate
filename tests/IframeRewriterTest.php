@@ -1,0 +1,124 @@
+<?php
+
+namespace Restruct\Silverstripe\VideoConsentGate\Tests;
+
+use Restruct\Silverstripe\VideoConsentGate\Filter\IframeRewriter;
+use SilverStripe\Dev\SapphireTest;
+use SilverStripe\i18n\i18n;
+
+/**
+ * Raw YouTube/Vimeo iframes pasted into content load the provider straight away, consent or not. The rewriter
+ * turns them into the gate markup and leaves everything else exactly as it was.
+ */
+class IframeRewriterTest extends SapphireTest
+{
+    private IframeRewriter $rewriter;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        i18n::set_locale('en_US');
+        $this->rewriter = IframeRewriter::create();
+    }
+
+    public function testYouTubeIframeBecomesTheGate(): void
+    {
+        $in = '<p>Before</p><iframe width="560" height="315" src="https://www.youtube.com/embed/dQw4w9WgXcQ?si=x&amp;rel=0" title="Our &quot;intro&quot;" frameborder="0" allowfullscreen></iframe><p>After</p>';
+
+        $out = $this->rewriter->rewrite($in);
+
+        $this->assertStringNotContainsString('<iframe', $out);
+        $this->assertStringContainsString('<lite-youtube', $out);
+        $this->assertStringContainsString('videoid="dQw4w9WgXcQ"', $out);
+        $this->assertStringContainsString('videotitle="Our &quot;intro&quot;"', $out);
+        $this->assertStringStartsWith('<p>Before</p>', $out);
+        $this->assertStringEndsWith('<p>After</p>', $out);
+        # 560x315 is 16:9: no ratio override
+        $this->assertStringNotContainsString('--vcg-ratio', $out);
+    }
+
+    public function testNocookieAndProtocolRelativeSrc(): void
+    {
+        $out = $this->rewriter->rewrite("<iframe src='//www.youtube-nocookie.com/embed/dQw4w9WgXcQ' width='640' height='480'></iframe>");
+
+        $this->assertStringContainsString('videoid="dQw4w9WgXcQ"', $out);
+        $this->assertStringContainsString('--vcg-ratio: 640 / 480', $out);
+    }
+
+    public function testVimeoWithUnlistedHash(): void
+    {
+        $out = $this->rewriter->rewrite('<iframe src="https://player.vimeo.com/video/76979871?h=ab12cd34ef&amp;badge=0" width="640" height="360" title="Unlisted"></iframe>');
+
+        $this->assertStringContainsString('<lite-vimeo', $out);
+        $this->assertStringContainsString('videoid="76979871"', $out);
+        $this->assertStringContainsString('videohash="ab12cd34ef"', $out);
+        $this->assertStringContainsString('videotitle="Unlisted"', $out);
+        $this->assertStringNotContainsString('<iframe', $out);
+    }
+
+    public function testPlaylist(): void
+    {
+        $out = $this->rewriter->rewrite('<iframe src="https://www.youtube.com/embed/videoseries?list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG"></iframe>');
+
+        $this->assertStringContainsString('playlistid="PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG"', $out);
+        $this->assertStringNotContainsString('<iframe', $out);
+    }
+
+    public function testParagraphHoldingOnlyTheIframeIsReplacedWhole(): void
+    {
+        # A <div> inside a <p> is invalid: the browser would close the paragraph and leave an empty one
+        $out = $this->rewriter->rewrite("<p>\n <iframe src=\"https://youtu.be/dQw4w9WgXcQ\"></iframe>\n</p>");
+
+        $this->assertStringStartsWith('<div', trim($out));
+        $this->assertStringNotContainsString('<p>', $out);
+    }
+
+    public function testOtherIframesAndContentAreLeftByteForByte(): void
+    {
+        $in = '<p class=x>Unquoted &amp; odd<br>markup</p>'
+            . '<iframe src="https://www.google.com/maps/embed?pb=1" width="600"></iframe>'
+            . '<iframe src="https://youtube.com.evil.example/embed/dQw4w9WgXcQ"></iframe>'
+            . '<iframe src="https://www.youtube.com/embed/notAnId"></iframe>'
+            . '<iframe srcdoc="<p>youtube.com/embed/dQw4w9WgXcQ</p>"></iframe>';
+
+        $this->assertSame($in, $this->rewriter->rewrite($in));
+    }
+
+    public function testHtmlWithoutIframesIsReturnedUntouched(): void
+    {
+        foreach (['', 'plain text', '<p>Hello <b>world</p>', '<div data-x="<iframe">'] as $in) {
+            $this->assertSame($in, $this->rewriter->rewrite($in));
+        }
+    }
+
+    public function testMalformedHtmlDoesNotBreak(): void
+    {
+        # Unclosed iframe, an iframe tag cut off, stray closing tags, and an attribute with a > in it
+        $cases = [
+            '<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ">' => true,
+            '<p>text <iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"' => false,
+            '</div></iframe><iframe title="a > b" src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe></p>' => true,
+            '<IFRAME SRC="https://www.youtube.com/embed/dQw4w9WgXcQ"></IFRAME>' => true,
+        ];
+        foreach ($cases as $in => $rewritten) {
+            $out = $this->rewriter->rewrite($in);
+            if ($rewritten) {
+                $this->assertStringContainsString('videoid="dQw4w9WgXcQ"', $out, $in);
+                $this->assertDoesNotMatchRegularExpression('/<iframe[^>]*youtube/i', $out, $in);
+            } else {
+                $this->assertSame($in, $out, $in);
+            }
+        }
+    }
+
+    public function testTwoIframesAreBothRewritten(): void
+    {
+        $out = $this->rewriter->rewrite(
+            '<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>text<iframe src="https://player.vimeo.com/video/42"></iframe>'
+        );
+
+        $this->assertSame(1, substr_count($out, '<lite-youtube'));
+        $this->assertSame(1, substr_count($out, '<lite-vimeo'));
+        $this->assertStringContainsString('text', $out);
+    }
+}
