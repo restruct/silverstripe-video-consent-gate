@@ -92,4 +92,59 @@ class VideoRefTest extends SapphireTest
         $this->assertNotNull(VideoRef::youtubePlaylist('PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG'));
         $this->assertNull(VideoRef::youtubePlaylist('PL"x'));
     }
+
+    public function testVimeoNonVideoPathsAreRejected(): void
+    {
+        foreach ([
+            'https://vimeo.com/showcase/123456',
+            'https://vimeo.com/showcase/123456/video/76979871',
+            'https://vimeo.com/album/123456',
+            'https://vimeo.com/album/123456/video/76979871',
+            'https://vimeo.com/event/123456',
+            'https://vimeo.com/user/123456',
+            'https://player.vimeo.com/event/123456/embed',
+        ] as $url) {
+            $this->assertNull(VideoRef::fromUrl($url), $url);
+        }
+    }
+
+    public function testVimeoHashOnlyDirectlyAfterTheId(): void
+    {
+        foreach (['embed', 'settings', 'likes', 'collections', 'comments'] as $word) {
+            $ref = VideoRef::fromUrl("https://vimeo.com/76979871/$word");
+            $this->assertNotNull($ref, $word);
+            $this->assertNull($ref->hash, $word);
+        }
+        # Under channels/ the segment after the id is not a hash either
+        $this->assertNull(VideoRef::fromUrl('https://vimeo.com/channels/staffpicks/76979871/ab12cd34ef')->hash);
+        $this->assertSame('ab12cd34ef', VideoRef::fromUrl('https://vimeo.com/76979871/ab12cd34ef')->hash);
+        $this->assertSame('76979871', VideoRef::fromUrl('https://vimeo.com/groups/shortfilms/videos/76979871')->id);
+    }
+
+    public function testYouTubeEmbedListTypePlaylistAndLiveStream(): void
+    {
+        $ref = VideoRef::fromUrl('https://www.youtube.com/embed?listType=playlist&list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG');
+        $this->assertSame('PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG', $ref?->playlistId);
+
+        # A channel's live stream has no video id: not something the lite player can show
+        $this->assertNull(VideoRef::fromUrl('https://www.youtube.com/embed/live_stream?channel=UCxxxxxxxxxxxxxxxxxxxxxx'));
+    }
+
+    public function testStartTimes(): void
+    {
+        $cases = [
+            'https://youtu.be/dQw4w9WgXcQ?t=42' => 42,
+            'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s' => 90,
+            'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1h2m3s' => 3723,
+            'https://www.youtube.com/embed/dQw4w9WgXcQ?start=90' => 90,
+            'https://www.youtube.com/watch?v=dQw4w9WgXcQ#t=15' => 15,
+            'https://vimeo.com/76979871#t=1m3s' => 63,
+            'https://player.vimeo.com/video/76979871?h=ab12cd34ef#t=20s' => 20,
+            'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=bogus' => null,
+            'https://youtu.be/dQw4w9WgXcQ' => null,
+        ];
+        foreach ($cases as $url => $start) {
+            $this->assertSame($start, VideoRef::fromUrl($url)?->start, $url);
+        }
+    }
 }

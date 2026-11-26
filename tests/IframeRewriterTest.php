@@ -79,7 +79,6 @@ class IframeRewriterTest extends SapphireTest
         $in = '<p class=x>Unquoted &amp; odd<br>markup</p>'
             . '<iframe src="https://www.google.com/maps/embed?pb=1" width="600"></iframe>'
             . '<iframe src="https://youtube.com.evil.example/embed/dQw4w9WgXcQ"></iframe>'
-            . '<iframe src="https://www.youtube.com/embed/notAnId"></iframe>'
             . '<iframe srcdoc="<p>youtube.com/embed/dQw4w9WgXcQ</p>"></iframe>';
 
         $this->assertSame($in, $this->rewriter->rewrite($in));
@@ -169,5 +168,46 @@ class IframeRewriterTest extends SapphireTest
 
         $this->assertTrue(str_contains($out, '<lite-vimeo'), 'gated with tiny PCRE limits');
         $this->assertFalse(str_contains($out, '<iframe'), 'no raw iframe left');
+    }
+
+    /**
+     * A YouTube/Vimeo iframe the module cannot turn into a lite player must still not load before consent: it
+     * becomes a placeholder that links out to the provider (a navigation on click, no request before it).
+     * Behaviour changed on purpose (review finding 5); this case used to be left untouched.
+     */
+    public function testUnrecognisedProviderIframesBecomeALinkOutPlaceholder(): void
+    {
+        foreach ([
+            'https://www.youtube.com/embed/live_stream?channel=UCxxxxxxxxxxxxxxxxxxxxxx' => 'YouTube',
+            'https://www.youtube.com/embed/notAnId' => 'YouTube',
+            'https://player.vimeo.com/event/12345/embed' => 'Vimeo',
+        ] as $src => $provider) {
+            $out = $this->rewriter->rewrite('<iframe src="' . $src . '" title="Live"></iframe>');
+
+            $this->assertStringNotContainsString('<iframe', $out, $src);
+            $this->assertStringNotContainsString('<lite-', $out, $src);
+            $this->assertStringContainsString('data-vcg-external', $out, $src);
+            $this->assertStringContainsString('href="' . htmlspecialchars($src) . '"', $out, $src);
+            $this->assertStringContainsString('rel="noopener noreferrer"', $out, $src);
+            $this->assertStringContainsString("This video is played via $provider.", $out, $src);
+            $this->assertStringContainsString("Watch on $provider", $out, $src);
+            $this->assertDoesNotMatchRegularExpression('/\bsrc=/', str_replace('href=', '', $out), $src);
+        }
+    }
+
+    public function testYouTubePlaylistEmbedWithListType(): void
+    {
+        $out = $this->rewriter->rewrite('<iframe src="https://www.youtube.com/embed?listType=playlist&amp;list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG"></iframe>');
+
+        $this->assertStringContainsString('playlistid="PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG"', $out);
+    }
+
+    public function testStartTimeIsCarried(): void
+    {
+        $yt = $this->rewriter->rewrite('<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ?start=90"></iframe>');
+        $vm = $this->rewriter->rewrite('<iframe src="https://player.vimeo.com/video/76979871#t=1m3s"></iframe>');
+
+        $this->assertStringContainsString('videostartat="90"', $yt);
+        $this->assertStringContainsString('start="63s"', $vm);
     }
 }

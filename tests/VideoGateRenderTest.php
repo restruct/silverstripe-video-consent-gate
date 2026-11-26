@@ -163,6 +163,16 @@ class VideoGateRenderTest extends SapphireTest
         $this->assertStringNotContainsString('videohash', $html);
     }
 
+    public function testStartTimeAttributes(): void
+    {
+        $yt = self::html(VideoGate::forUrl('https://youtu.be/dQw4w9WgXcQ?t=42'));
+        $vm = self::html(VideoGate::forUrl('https://vimeo.com/76979871#t=1m3s'));
+
+        $this->assertStringContainsString('videostartat="42"', $yt);
+        $this->assertStringContainsString('start="63s"', $vm);
+        $this->assertStringNotContainsString('videostartat', self::html(VideoGate::forUrl('https://youtu.be/dQw4w9WgXcQ')));
+    }
+
     private function assertNoProviderRequestBeforeConsent(string $html): void
     {
         # Only attributes the browser fetches by itself matter: src/srcset/href/poster/style url()
