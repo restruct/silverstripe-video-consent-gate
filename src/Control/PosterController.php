@@ -9,6 +9,7 @@ use SilverStripe\Control\Controller;
 use SilverStripe\Control\Director;
 use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\HTTPResponse;
+use SilverStripe\Core\Environment;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Core\Manifest\ModuleResourceLoader;
 use Throwable;
@@ -21,8 +22,12 @@ use Throwable;
  *   /<url_segment>/youtube/<11-char id>
  *   /<url_segment>/vimeo/<numeric id>[?h=<hash>]   (hash for unlisted videos)
  *
- * The Director rule for the default segment ships in _config/routes.yml. Fetching and the SSRF guards live in
- * PosterFetcher; this controller validates the request, caches, and picks the response.
+ * Every link carries s=<HMAC-SHA256 over provider|id|hash with a site secret>, and a request without a valid
+ * signature is a 404 before anything else happens: the endpoint only fetches posters for videos this site
+ * itself rendered, not for any id a third party cares to enumerate.
+ *
+ * The Director rule for the default segment ships in _config/config.yml. Fetching and the SSRF guards live in
+ * PosterFetcher; this controller checks the request, caches, and picks the response.
  */
 class PosterController extends Controller
 {
@@ -57,6 +62,12 @@ class PosterController extends Controller
      */
     private static string $placeholder_image = 'restruct/silverstripe-video-consent-gate:client/dist/images/poster-placeholder.png';
 
+    /**
+     * Secret for the s= signature. Empty: SS_VIDEO_CONSENT_GATE_SECRET from the environment, else a value derived
+     * from this install (see signingSecret()). Changing it invalidates every poster link already in caches.
+     */
+    private static string $signing_secret = '';
+
     private static $url_handlers = [
         '$Provider!/$ID!' => 'index',
     ];
@@ -77,7 +88,42 @@ class PosterController extends Controller
             rawurlencode($id)
         );
 
-        return $hash ? $link . '?h=' . rawurlencode($hash) : $link;
+        $query = $hash ? ['h' => $hash] : [];
+        $query['s'] = static::signature($provider, $id, $hash);
+
+        return $link . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /**
+     * Signature of a poster link: HMAC-SHA256 over provider|id|hash, first 128 bits as hex
+     */
+    public static function signature(string $provider, string $id, ?string $hash = null): string
+    {
+        return substr(hash_hmac('sha256', strtolower($provider) . '|' . $id . '|' . (string) $hash, static::signingSecret()), 0, 32);
+    }
+
+    /**
+     * The configured secret, else SS_VIDEO_CONSENT_GATE_SECRET, else one derived from this install's base path
+     * and database settings. The derived value is only as secret as those settings: set a real one in production.
+     */
+    protected static function signingSecret(): string
+    {
+        $secret = (string) static::config()->get('signing_secret');
+        if ($secret === '') {
+            $secret = (string) Environment::getEnv('SS_VIDEO_CONSENT_GATE_SECRET');
+        }
+        if ($secret === '') {
+            $secret = hash('sha256', implode('|', [
+                'video-consent-gate',
+                BASE_PATH,
+                (string) Environment::getEnv('SS_DATABASE_SERVER'),
+                (string) Environment::getEnv('SS_DATABASE_NAME'),
+                (string) Environment::getEnv('SS_DATABASE_USERNAME'),
+                (string) Environment::getEnv('SS_DATABASE_PASSWORD'),
+            ]));
+        }
+
+        return $secret;
     }
 
     public function index(HTTPRequest $request): HTTPResponse
@@ -85,9 +131,12 @@ class PosterController extends Controller
         $provider = strtolower((string) $request->param('Provider'));
         $id = (string) $request->param('ID');
         $hash = $request->getVar('h');
+        $signature = $request->getVar('s');
 
         # Validate before anything is built into an upstream URL or a cache key
-        if (!is_string($hash ?? '')) {
+        if (!is_string($hash ?? '') || !is_string($signature) || $signature === ''
+            || !hash_equals(static::signature($provider, $id, $hash === '' ? null : $hash), $signature)
+        ) {
             return $this->httpError(404);
         }
         $ref = match ($provider) {

@@ -14,13 +14,11 @@ SilverStripe\Control\Director:
 Name: videoconsentgate-services
 ---
 SilverStripe\Core\Injector\Injector:
-  # Poster images fetched by PosterController; refetched when the cache is cleared. Default lifetime matches
-  # PosterController.cache_ttl, which sets the lifetime per entry anyway.
+  # Poster images fetched by PosterController; refetched when the cache is cleared. A plain filesystem cache,
+  # not CacheFactory (opcache-backed PHP files, and one copy per stage with versioned): see PosterCacheFactory.
+  # The lifetime is set per entry (PosterController.cache_ttl / failure_ttl).
   Psr\SimpleCache\CacheInterface.VideoConsentGatePoster:
-    factory: SilverStripe\Core\Cache\CacheFactory
-    constructor:
-      namespace: 'VideoConsentGatePoster'
-      defaultLifetime: 2592000
+    factory: Restruct\Silverstripe\VideoConsentGate\Poster\PosterCacheFactory
   # Transport for the poster fetch: raw curl with the address pinned, https only, no proxy, no redirects,
   # timeouts and a size cap (Net\CurlTransport)
   Restruct\Silverstripe\VideoConsentGate\Net\HttpTransport:
