@@ -102,6 +102,7 @@ class VideoGate
             'IsVimeo' => $ref->provider === VideoRef::VIMEO,
             'VideoID' => $ref->id,
             'VideoHash' => $ref->hash,
+            'Start' => $ref->start,
             'PlaylistID' => $ref->playlistId,
             'Title' => $title,
             'PosterURL' => $poster ?: null,
@@ -125,6 +126,46 @@ class VideoGate
         }
 
         return $data->renderWith(static::config()->get('template'));
+    }
+
+    /**
+     * Placeholder for a YouTube/Vimeo embed the lite players cannot show (a channel live stream, a Vimeo event, a
+     * URL this module does not parse): the same placeholder and note, with a link to the provider instead of a
+     * player. Nothing is loaded before the visitor follows the link.
+     *
+     * @param string $provider VideoRef::YOUTUBE or VideoRef::VIMEO
+     * @param array{title?: string, width?: int|string, height?: int|string} $options
+     */
+    public function renderExternal(string $url, string $provider, array $options = []): ?DBHTMLText
+    {
+        $url = trim($url);
+        if (str_starts_with($url, '//')) {
+            $url = 'https:' . $url;
+        }
+        if (!in_array(strtolower((string) parse_url($url, PHP_URL_SCHEME)), ['http', 'https'], true)) {
+            return null;
+        }
+        $label = $provider === VideoRef::VIMEO ? 'Vimeo' : 'YouTube';
+        $arrayData = class_exists('SilverStripe\\Model\\ArrayData') ? 'SilverStripe\\Model\\ArrayData' : 'SilverStripe\\View\\ArrayData';
+        $data = $arrayData::create([
+            'Provider' => $provider,
+            'URL' => $url,
+            'Title' => static::cleanTitle((string) ($options['title'] ?? '')),
+            'RatioStyle' => $this->ratioStyle($options['width'] ?? null, $options['height'] ?? null),
+            'WatchLabel' => _t(self::class . '.WATCH_ON', 'Watch on {provider}', ['provider' => $label]),
+            'NewWindow' => _t(self::class . '.NEW_WINDOW', 'opens in a new window'),
+            'Note' => _t(
+                self::class . '.NOTE',
+                'This video is played via {provider}. {provider} may set cookies.',
+                ['provider' => $label]
+            ),
+        ]);
+        if (($options['requirements'] ?? true) && static::config()->get('include_requirements')) {
+            # Only the stylesheet is needed; the gate script ignores link-out placeholders
+            Requirements::css(static::config()->get('stylesheet'));
+        }
+
+        return $data->renderWith(static::config()->get('template') . 'External');
     }
 
     /**

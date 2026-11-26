@@ -3,3 +3,5 @@ nl:
     PLAY: 'Video afspelen'
     PLAY_SHORT: 'Afspelen'
     NOTE: 'Deze video wordt afgespeeld via {provider}. {provider} kan daarbij cookies plaatsen.'
+    WATCH_ON: 'Bekijken op {provider}'
+    NEW_WINDOW: 'opent in een nieuw venster'

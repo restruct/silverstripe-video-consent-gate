@@ -3,3 +3,5 @@ en:
     PLAY: 'Play video'
     PLAY_SHORT: 'Play'
     NOTE: 'This video is played via {provider}. {provider} may set cookies.'
+    WATCH_ON: 'Watch on {provider}'
+    NEW_WINDOW: 'opens in a new window'

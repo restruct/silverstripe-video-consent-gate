@@ -214,18 +214,27 @@ class IframeRewriter
         if (!$iframe) {
             return null;
         }
-        $ref = VideoRef::fromUrl(html_entity_decode($iframe->getAttribute('src'), ENT_QUOTES | ENT_HTML5));
-        # Only real embed URLs count; a watch page URL in an iframe src is not an embed
-        if (!$ref) {
-            return null;
-        }
-
-        return (string) VideoGate::create()->render($ref, [
+        $src = html_entity_decode($iframe->getAttribute('src'), ENT_QUOTES | ENT_HTML5);
+        $options = [
             'title' => $iframe->getAttribute('title'),
             'width' => $iframe->getAttribute('width'),
             'height' => $iframe->getAttribute('height'),
             'requirements' => $this->includeRequirements,
-        ])->forTemplate();
+        ];
+        $ref = VideoRef::fromUrl($src);
+        if ($ref) {
+            return (string) VideoGate::create()->render($ref, $options)->forTemplate();
+        }
+        # Still a YouTube/Vimeo iframe (live stream, event, unparseable id): it must not load before consent
+        # either, so it becomes a placeholder that links out to the provider
+        $provider = VideoRef::isProviderUrl($src);
+        if ($provider) {
+            $gate = VideoGate::create()->renderExternal($src, $provider, $options);
+
+            return $gate ? (string) $gate->forTemplate() : null;
+        }
+
+        return null;
     }
 
     protected function parseTag(string $tag): ?DOMElement

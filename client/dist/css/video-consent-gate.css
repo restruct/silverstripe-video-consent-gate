@@ -126,3 +126,17 @@
     font-size: var(--vcg-note-size);
     line-height: 1.4;
 }
+
+/* Link-out placeholder (an embed the lite players cannot show) */
+.vcg--external .vcg__play {
+    text-decoration: none;
+}
+
+.vcg__sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+}
