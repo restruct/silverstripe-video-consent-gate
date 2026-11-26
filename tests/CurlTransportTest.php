@@ -2,103 +2,25 @@
 
 namespace Restruct\Silverstripe\VideoConsentGate\Tests;
 
-use Psr\SimpleCache\CacheInterface;
-use Restruct\Silverstripe\VideoConsentGate\Model\VideoRef;
 use Restruct\Silverstripe\VideoConsentGate\Net\CurlTransport;
-use Restruct\Silverstripe\VideoConsentGate\Net\HostResolver;
-use Restruct\Silverstripe\VideoConsentGate\Net\HttpTransport;
-use Restruct\Silverstripe\VideoConsentGate\Poster\PosterFetcher;
-use Restruct\Silverstripe\VideoConsentGate\Tests\Support\FakeResolver;
-use Restruct\Silverstripe\VideoConsentGate\Tests\Support\LocalAddressPosterFetcher;
 use Restruct\Silverstripe\VideoConsentGate\Tests\Support\PlainHttpCurlTransport;
-use SilverStripe\Core\Injector\Injector;
-use SilverStripe\Dev\SapphireTest;
+use PHPUnit\Framework\TestCase;
+use Restruct\Silverstripe\VideoConsentGate\Tests\Support\LocalUpstreamServer;
 
 /**
- * The real transport (raw curl) against a local `php -S 127.0.0.2:<port>` upstream. The URL host is a public
- * name (i.ytimg.com) and the connection is pinned to 127.0.0.2, so a request reaching the local server proves
- * the pin is what decided where the connection went. Skipped when the server cannot be started.
+ * The real transport (raw curl) against a local `php -S 127.0.0.2:<port>` upstream. URL hosts are the upstream
+ * names with ".localhost" appended (which curl resolves to 127.0.0.1 itself), and the connection is pinned to
+ * 127.0.0.2, so a request reaching the local server proves the pin decided the address, and no test request can
+ * reach the internet whatever breaks. Skipped when the server cannot be started.
+ *
+ * A plain PHPUnit TestCase (no Silverstripe kernel, no database), so CI can run it in a network namespace
+ * without any outside connectivity (unshare -rn). The fetcher-level check lives in PinnedPosterFetchTest.
  */
-class CurlTransportTest extends SapphireTest
+class CurlTransportTest extends TestCase
 {
-    /** @var resource|null */
-    private static $server = null;
-
-    private static int $port = 0;
-
-    private static string $hitLog = '';
+    use LocalUpstreamServer;
 
     private const LIMITS = ['connect_timeout' => 2.0, 'timeout' => 1.0, 'max_bytes' => 1000, 'accept' => ['image/png']];
-
-    public static function setUpBeforeClass(): void
-    {
-        parent::setUpBeforeClass();
-        if (!function_exists('curl_init') || !function_exists('proc_open')) {
-            return;
-        }
-        self::$hitLog = tempnam(sys_get_temp_dir(), 'vcg-hits');
-        $router = __DIR__ . '/fixtures/upstream-router.php';
-        for ($try = 0; $try < 5 && !self::$server; $try++) {
-            $port = random_int(20000, 40000);
-            # Several workers: the dripping response must not block the requests of the tests after it
-            $env = array_merge(getenv(), ['VCG_HIT_LOG' => self::$hitLog, 'PHP_CLI_SERVER_WORKERS' => '4']);
-            $proc = proc_open(
-                [PHP_BINARY, '-S', "127.0.0.2:$port", $router],
-                [0 => ['pipe', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
-                $pipes,
-                null,
-                $env
-            );
-            if (!is_resource($proc)) {
-                continue;
-            }
-            for ($i = 0; $i < 50; $i++) {
-                $sock = @fsockopen('127.0.0.2', $port, $errno, $errstr, 0.1);
-                if ($sock) {
-                    fclose($sock);
-                    self::$server = $proc;
-                    self::$port = $port;
-                    break;
-                }
-                usleep(50000);
-            }
-            if (!self::$server) {
-                proc_terminate($proc);
-            }
-        }
-    }
-
-    public static function tearDownAfterClass(): void
-    {
-        if (self::$server) {
-            proc_terminate(self::$server);
-            self::$server = null;
-        }
-        if (self::$hitLog && is_file(self::$hitLog)) {
-            unlink(self::$hitLog);
-        }
-        parent::tearDownAfterClass();
-    }
-
-    protected function setUp(): void
-    {
-        parent::setUp();
-        if (!self::$server) {
-            $this->markTestSkipped('Cannot start php -S on 127.0.0.2 (or ext-curl missing)');
-        }
-        file_put_contents(self::$hitLog, '');
-    }
-
-    private function transport(): PlainHttpCurlTransport
-    {
-        return new PlainHttpCurlTransport(self::$port);
-    }
-
-    /** @return string[] */
-    private static function hits(): array
-    {
-        return array_values(array_filter(explode("\n", (string) file_get_contents(self::$hitLog))));
-    }
 
     public function testPinnedConnectionGoesToTheCheckedAddress(): void
     {
@@ -107,8 +29,8 @@ class CurlTransportTest extends SapphireTest
         $this->assertNotNull($response);
         $this->assertSame(200, $response->status);
         $this->assertSame('image/png', $response->contentType);
-        # The Host header still names the public host: only the address was pinned
-        $this->assertSame(['i.ytimg.com:' . self::$port . ' /vi/x/maxresdefault.jpg'], self::hits());
+        # The Host header still names the (test-suffixed) upstream host: only the address was pinned
+        $this->assertSame(['i.ytimg.com.localhost:' . self::$port . ' /vi/x/maxresdefault.jpg'], self::hits());
     }
 
     public function testTotalTimeoutIsEnforcedOnADrippingServer(): void
@@ -165,24 +87,10 @@ class CurlTransportTest extends SapphireTest
 
     public function testProductionTransportRefusesPlainHttp(): void
     {
-        $response = (new CurlTransport())->get('http://i.ytimg.com:' . self::$port . '/vi/x/hqdefault.jpg', '127.0.0.2', self::LIMITS);
+        # *.localhost: even a broken pin could only reach loopback
+        $response = (new CurlTransport())->get('http://i.ytimg.com.localhost:' . self::$port . '/vi/x/hqdefault.jpg', '127.0.0.2', self::LIMITS);
 
         $this->assertNull($response);
         $this->assertSame([], self::hits());
-    }
-
-    public function testFetcherOnlyConnectsWhenTheAddressPolicyAllows(): void
-    {
-        Injector::inst()->registerService($this->transport(), HttpTransport::class);
-        Injector::inst()->registerService(new FakeResolver(['i.ytimg.com' => ['127.0.0.2']]), HostResolver::class);
-
-        # Production policy: 127.0.0.2 is loopback, so nothing is sent
-        $this->assertNull(PosterFetcher::create()->fetch(VideoRef::youtube('dQw4w9WgXcQ')));
-        $this->assertSame([], self::hits());
-
-        # Test policy that allows the local server: the poster arrives through the pinned connection
-        $image = LocalAddressPosterFetcher::create()->fetch(VideoRef::youtube('dQw4w9WgXcQ'));
-        $this->assertSame('image/png', $image?->mime);
-        $this->assertSame(['i.ytimg.com:' . self::$port . ' /vi/dQw4w9WgXcQ/maxresdefault.jpg'], self::hits());
     }
 }

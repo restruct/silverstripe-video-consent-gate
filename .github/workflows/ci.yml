@@ -160,6 +160,19 @@ jobs:
           SS_PHPUNIT_FLUSH: 1
         run: vendor/bin/phpunit --testsuite video-consent-gate
 
+      - name: Curl transport tests inside a network namespace
+        # Tests must never reach the internet. Their upstream hosts are *.localhost (curl resolves those to
+        # loopback itself) and every connection is pinned to 127.0.0.2; on top of that, CurlTransportTest needs
+        # no database, so it also runs here with no network but loopback. Skipped where the runner does not
+        # allow unprivileged network namespaces.
+        working-directory: app-host
+        run: |
+          if unshare -rn true 2>/dev/null; then
+            unshare -rn sh -c 'ip link set lo up && vendor/bin/phpunit --testsuite video-consent-gate --filter CurlTransportTest'
+          else
+            echo "unshare -rn is not available on this runner: skipped (the test still ran above)"
+          fi
+
       - name: Boot the app and build the database
         # The suite proves the classes behave; this proves the module does not break a real boot
         working-directory: app-host
