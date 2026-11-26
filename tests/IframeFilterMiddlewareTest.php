@@ -29,7 +29,7 @@ class IframeFilterMiddlewareTest extends SapphireTest
         Requirements::clear();
     }
 
-    private static function run(string $url, string $body, string $type = 'text/html; charset=utf-8', array $headers = []): string
+    private static function filter(string $url, string $body, string $type = 'text/html; charset=utf-8', array $headers = []): string
     {
         $request = new HTTPRequest('GET', $url);
         foreach ($headers as $name => $value) {
@@ -55,14 +55,14 @@ class IframeFilterMiddlewareTest extends SapphireTest
 
     public function testOffByDefault(): void
     {
-        $this->assertSame(self::PAGE, self::run('about-us', self::PAGE));
+        $this->assertSame(self::PAGE, self::filter('about-us', self::PAGE));
     }
 
     public function testFrontEndHtmlIsGatedWithAssetsAddedOnce(): void
     {
         self::enable();
 
-        $out = self::run('about-us', self::PAGE);
+        $out = self::filter('about-us', self::PAGE);
 
         $this->assertStringNotContainsString('<iframe', $out);
         $this->assertStringContainsString('videoid="dQw4w9WgXcQ"', $out);
@@ -79,8 +79,8 @@ class IframeFilterMiddlewareTest extends SapphireTest
     {
         self::enable();
 
-        $once = self::run('about-us', self::PAGE);
-        $twice = self::run('about-us', $once);
+        $once = self::filter('about-us', self::PAGE);
+        $twice = self::filter('about-us', $once);
 
         $this->assertSame($once, $twice);
     }
@@ -90,7 +90,7 @@ class IframeFilterMiddlewareTest extends SapphireTest
         self::enable();
         $page = str_replace('</head>', '<script type="module" src="/_resources/x/video-consent-gate.js"></script></head>', self::PAGE);
 
-        $out = self::run('about-us', $page);
+        $out = self::filter('about-us', $page);
 
         $this->assertSame(1, substr_count($out, 'video-consent-gate.js'));
         $this->assertStringContainsString('videoid="dQw4w9WgXcQ"', $out);
@@ -101,7 +101,7 @@ class IframeFilterMiddlewareTest extends SapphireTest
         self::enable();
 
         foreach (['admin/pages/edit/show/1', 'admin', 'dev/build'] as $url) {
-            $this->assertSame(self::PAGE, self::run($url, self::PAGE), $url);
+            $this->assertSame(self::PAGE, self::filter($url, self::PAGE), $url);
         }
     }
 
@@ -110,9 +110,9 @@ class IframeFilterMiddlewareTest extends SapphireTest
         self::enable();
         $json = json_encode(['html' => '<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>']);
 
-        $this->assertSame($json, self::run('api/thing', $json, 'application/json'));
-        $this->assertSame(self::PAGE, self::run('feed', self::PAGE, 'application/rss+xml'));
-        $this->assertSame($json, self::run('api/thing', $json, 'application/json', ['X-Requested-With' => 'XMLHttpRequest']));
+        $this->assertSame($json, self::filter('api/thing', $json, 'application/json'));
+        $this->assertSame(self::PAGE, self::filter('feed', self::PAGE, 'application/rss+xml'));
+        $this->assertSame($json, self::filter('api/thing', $json, 'application/json', ['X-Requested-With' => 'XMLHttpRequest']));
     }
 
     public function testHtmlWithoutVideoIframesIsByteForByte(): void
@@ -120,7 +120,7 @@ class IframeFilterMiddlewareTest extends SapphireTest
         self::enable();
         $page = '<html><body><p class=x>odd &amp; <br>markup<iframe src="https://www.google.com/maps/embed?pb=1"></iframe></body></html>';
 
-        $this->assertSame($page, self::run('contact', $page));
+        $this->assertSame($page, self::filter('contact', $page));
     }
 
     public function testIframesInsideScriptsAndTemplatesAreNotTouched(): void
@@ -132,6 +132,6 @@ class IframeFilterMiddlewareTest extends SapphireTest
             . '<textarea><iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe></textarea>'
             . '</body></html>';
 
-        $this->assertSame($page, self::run('page', $page));
+        $this->assertSame($page, self::filter('page', $page));
     }
 }
