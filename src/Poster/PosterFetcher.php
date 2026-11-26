@@ -2,13 +2,12 @@
 
 namespace Restruct\Silverstripe\VideoConsentGate\Poster;
 
-use GuzzleHttp\ClientInterface;
 use Restruct\Silverstripe\VideoConsentGate\Model\VideoRef;
 use Restruct\Silverstripe\VideoConsentGate\Net\HostResolver;
+use Restruct\Silverstripe\VideoConsentGate\Net\HttpTransport;
 use Restruct\Silverstripe\VideoConsentGate\Net\IpGuard;
 use SilverStripe\Core\Config\Configurable;
 use SilverStripe\Core\Injector\Injectable;
-use Throwable;
 
 /**
  * Fetches the poster image of a YouTube or Vimeo video, server-side, so the visitor's browser never has to
@@ -18,10 +17,11 @@ use Throwable;
  * - only a validated VideoRef gets here (strict id/hash patterns, see VideoRef);
  * - every URL is built from a fixed host (i.ytimg.com, vimeo.com) or, for the Vimeo thumbnail that oEmbed
  *   returns, must be https on *.vimeocdn.com with no port and no userinfo;
- * - the host is resolved here and EVERY address must be public (IpGuard); the request is then pinned to the
- *   checked address (CURLOPT_RESOLVE), so a DNS answer that changes between check and connect (rebinding)
- *   cannot redirect the connection;
- * - redirects are never followed; connect and total timeouts; a size cap enforced while reading;
+ * - the host is resolved here and EVERY address must be public (IpGuard); the transport then connects to the
+ *   checked address only (CurlTransport pins it), so a DNS answer that changes between check and connect
+ *   (rebinding) cannot redirect the connection;
+ * - https only, no proxy, redirects never followed, connect and total timeouts, a size cap enforced while
+ *   reading (CurlTransport);
  * - the response must declare an allowed type AND the bytes must sniff as that kind of image.
  */
 class PosterFetcher
@@ -55,17 +55,17 @@ class PosterFetcher
     private static int $vimeo_thumbnail_width = 1280;
 
     private static array $dependencies = [
-        'client' => '%$' . ClientInterface::class . '.VideoConsentGate',
+        'transport' => '%$' . HttpTransport::class,
         'resolver' => '%$' . HostResolver::class,
     ];
 
-    protected ?ClientInterface $client = null;
+    protected ?HttpTransport $transport = null;
 
     protected ?HostResolver $resolver = null;
 
-    public function setClient(ClientInterface $client): static
+    public function setTransport(HttpTransport $transport): static
     {
-        $this->client = $client;
+        $this->transport = $transport;
 
         return $this;
     }
@@ -158,15 +158,24 @@ class PosterFetcher
     }
 
     /**
-     * GET an https URL on a host that resolves only to public addresses, pinned to the checked address, with no
-     * redirects, short timeouts and a size cap. Null on any failure.
+     * Whether the fetcher may connect to this address. Public unicast only (IpGuard); a seam for the test suite,
+     * which allows its local server.
+     */
+    protected function isAllowedAddress(string $ip): bool
+    {
+        return IpGuard::isPublic($ip);
+    }
+
+    /**
+     * GET an https URL on a host that resolves only to allowed addresses, connected to the checked address,
+     * through the transport's limits. Null on any failure.
      *
      * @param string[] $expectTypes Content-Type values (without parameters) that are acceptable
      */
     protected function get(string $url, array $expectTypes): ?string
     {
         $host = strtolower((string) parse_url($url, PHP_URL_HOST));
-        if ($host === '' || parse_url($url, PHP_URL_SCHEME) !== 'https' || !$this->client || !$this->resolver) {
+        if ($host === '' || parse_url($url, PHP_URL_SCHEME) !== 'https' || !$this->transport || !$this->resolver) {
             return null;
         }
 
@@ -175,60 +184,30 @@ class PosterFetcher
             return null;
         }
         foreach ($ips as $ip) {
-            # One private answer is enough to refuse: the connection might use any of them
-            if (!IpGuard::isPublic($ip)) {
+            # One refused answer is enough to refuse the host: a resolver may hand out any of them
+            if (!$this->isAllowedAddress($ip)) {
                 return null;
             }
         }
-        $ip = $ips[0];
         $maxBytes = (int) static::config()->get('max_bytes');
 
-        try {
-            $options = [
-                'allow_redirects' => false,
-                'connect_timeout' => (float) static::config()->get('connect_timeout'),
-                'timeout' => (float) static::config()->get('timeout'),
-                'http_errors' => false,
-                'stream' => true,
-                'headers' => ['Accept' => implode(', ', $expectTypes)],
-            ];
-            # Connect to the address checked above, not to whatever a second lookup returns. IPv6 addresses go in
-            # brackets in a curl resolve entry. Without ext-curl Guzzle uses its stream handler, which cannot pin:
-            # the check above still applies, but a rebinding window remains (see README, security notes).
-            if (defined('CURLOPT_RESOLVE')) {
-                $options['curl'] = [
-                    CURLOPT_RESOLVE => [$host . ':443:' . (str_contains($ip, ':') ? '[' . $ip . ']' : $ip)],
-                ];
-            }
-            $response = $this->client->request('GET', $url, $options);
+        $response = $this->transport->get($url, $ips[0], [
+            'connect_timeout' => (float) static::config()->get('connect_timeout'),
+            'timeout' => (float) static::config()->get('timeout'),
+            'max_bytes' => $maxBytes,
+            'accept' => $expectTypes,
+        ]);
 
-            if ($response->getStatusCode() !== 200) {
-                return null;
-            }
-            $type = strtolower(trim(explode(';', $response->getHeaderLine('Content-Type'))[0]));
-            if (!in_array($type, $expectTypes, true)) {
-                return null;
-            }
-            $length = $response->getHeaderLine('Content-Length');
-            if ($length !== '' && (int) $length > $maxBytes) {
-                return null;
-            }
-
-            # Read at most one byte past the cap: enough to tell "too big" without buffering a huge body
-            $stream = $response->getBody();
-            $body = '';
-            while (!$stream->eof() && strlen($body) <= $maxBytes) {
-                $chunk = $stream->read(min(65536, $maxBytes + 1 - strlen($body)));
-                if ($chunk === '') {
-                    break;
-                }
-                $body .= $chunk;
-            }
-            $stream->close();
-        } catch (Throwable $e) {
+        if (!$response
+            || $response->status !== 200
+            || !in_array($response->contentType, $expectTypes, true)
+            || $response->body === ''
+            # The transport enforces the cap; checked again so a replacement transport cannot skip it
+            || strlen($response->body) > $maxBytes
+        ) {
             return null;
         }
 
-        return strlen($body) > $maxBytes || $body === '' ? null : $body;
+        return $response->body;
     }
 }

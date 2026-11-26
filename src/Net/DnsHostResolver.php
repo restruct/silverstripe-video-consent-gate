@@ -3,7 +3,7 @@
 namespace Restruct\Silverstripe\VideoConsentGate\Net;
 
 /**
- * System DNS lookup (A and AAAA records).
+ * System DNS lookup (IPv4 via the system resolver, AAAA via DNS); IPv4 addresses first.
  */
 class DnsHostResolver implements HostResolver
 {
@@ -14,19 +14,14 @@ class DnsHostResolver implements HostResolver
             return [$host];
         }
 
-        $ips = [];
-        # dns_get_record warns on resolver failure; a failed lookup simply means "no addresses"
-        $records = @dns_get_record($host, DNS_A | DNS_AAAA);
+        # IPv4 through the system resolver (as curl would see it, /etc/hosts included), IPv6 from DNS. Whatever
+        # the answer, the transport connects only to an address from this list, so it cannot diverge.
+        $ips = @gethostbynamel($host) ?: [];
+        $records = @dns_get_record($host, DNS_AAAA);
         foreach ($records ?: [] as $record) {
-            if (isset($record['ip'])) {
-                $ips[] = $record['ip'];
-            } elseif (isset($record['ipv6'])) {
+            if (isset($record['ipv6'])) {
                 $ips[] = $record['ipv6'];
             }
-        }
-        # Fallback for hosts that only resolve through /etc/hosts or a resolver dns_get_record cannot use
-        if (!$ips) {
-            $ips = @gethostbynamel($host) ?: [];
         }
 
         return array_values(array_unique($ips));
