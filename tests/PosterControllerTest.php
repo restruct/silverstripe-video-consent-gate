@@ -66,6 +66,14 @@ class PosterControllerTest extends FunctionalTest
         return file_get_contents(dirname(__DIR__) . '/client/dist/images/poster-placeholder.png');
     }
 
+    /**
+     * Signed poster URL, as the gate markup links it (relative, for FunctionalTest::get())
+     */
+    private static function url(string $provider, string $id, ?string $hash = null): string
+    {
+        return ltrim(PosterController::posterLink($provider, $id, $hash), '/');
+    }
+
     /** @return string[] */
     private function requestedUrls(): array
     {
@@ -74,21 +82,22 @@ class PosterControllerTest extends FunctionalTest
 
     public function testUnknownProviderIs404(): void
     {
-        $this->assertSame(404, $this->get('videoposter/dailymotion/' . self::YT_ID)->getStatusCode());
+        $this->assertSame(404, $this->get(self::url('dailymotion', self::YT_ID))->getStatusCode());
         $this->assertSame([], $this->transport->calls);
     }
 
     public function testMalformedIdsAre404WithoutAnyUpstreamRequest(): void
     {
+        # Signed like real links, so the 404 comes from the id check and not from the signature check
         $bad = [
-            'videoposter/youtube/short',
-            'videoposter/youtube/dQw4w9WgXcQX',
-            'videoposter/youtube/dQw4w9WgX%2F',
-            'videoposter/youtube/' . rawurlencode('dQw4w9W@cQ.'),
-            'videoposter/vimeo/abc',
-            'videoposter/vimeo/1234567890123',
-            'videoposter/vimeo/76979871?h=' . rawurlencode('../evil'),
-            'videoposter/vimeo/76979871?h=' . str_repeat('a', 33),
+            self::url('youtube', 'short'),
+            self::url('youtube', 'dQw4w9WgXcQX'),
+            self::url('youtube', 'dQw4w9WgX/'),
+            self::url('youtube', 'dQw4w9W@cQ.'),
+            self::url('vimeo', 'abc'),
+            self::url('vimeo', '1234567890123'),
+            self::url('vimeo', '76979871', '../evil'),
+            self::url('vimeo', '76979871', str_repeat('a', 33)),
         ];
         foreach ($bad as $url) {
             $this->assertSame(404, $this->get($url)->getStatusCode(), $url);
@@ -101,7 +110,7 @@ class PosterControllerTest extends FunctionalTest
     {
         $this->transport->append(new TransportResponse(200, 'image/png', self::png()));
 
-        $response = $this->get('videoposter/youtube/' . self::YT_ID);
+        $response = $this->get(self::url('youtube', self::YT_ID));
 
         $this->assertSame(200, $response->getStatusCode());
         $this->assertSame(self::png(), $response->getBody());
@@ -114,7 +123,7 @@ class PosterControllerTest extends FunctionalTest
     public function testRequestIsPinnedToTheCheckedAddressWithLimits(): void
     {
         $this->transport->append(new TransportResponse(200, 'image/png', self::png()));
-        $this->get('videoposter/youtube/' . self::YT_ID);
+        $this->get(self::url('youtube', self::YT_ID));
 
         $call = $this->transport->calls[0];
         # DNS rebinding: the transport must connect to the address that passed the check
@@ -131,7 +140,7 @@ class PosterControllerTest extends FunctionalTest
             new TransportResponse(200, 'image/png', self::png())
         );
 
-        $response = $this->get('videoposter/youtube/' . self::YT_ID);
+        $response = $this->get(self::url('youtube', self::YT_ID));
 
         $this->assertSame(self::png(), $response->getBody());
         $this->assertSame([
@@ -143,11 +152,11 @@ class PosterControllerTest extends FunctionalTest
     public function testSecondViewIsServedFromCacheWithoutUpstreamRequest(): void
     {
         $this->transport->append(new TransportResponse(200, 'image/png', self::png()));
-        $this->get('videoposter/youtube/' . self::YT_ID);
+        $this->get(self::url('youtube', self::YT_ID));
         $this->assertCount(1, $this->transport->calls);
 
         # Nothing queued: any upstream call would now fail and turn into the placeholder
-        $response = $this->get('videoposter/youtube/' . self::YT_ID);
+        $response = $this->get(self::url('youtube', self::YT_ID));
 
         $this->assertSame(self::png(), $response->getBody());
         $this->assertCount(1, $this->transport->calls);
@@ -161,7 +170,7 @@ class PosterControllerTest extends FunctionalTest
             new TransportResponse(200, 'image/jpeg', '<html>not a jpeg</html>')
         );
 
-        $response = $this->get('videoposter/youtube/' . self::YT_ID);
+        $response = $this->get(self::url('youtube', self::YT_ID));
 
         $this->assertSame(200, $response->getStatusCode());
         $this->assertSame(self::placeholder(), $response->getBody());
@@ -177,7 +186,7 @@ class PosterControllerTest extends FunctionalTest
             new TransportResponse(200, 'image/svg+xml', $svg)
         );
 
-        $this->assertSame(self::placeholder(), $this->get('videoposter/youtube/' . self::YT_ID)->getBody());
+        $this->assertSame(self::placeholder(), $this->get(self::url('youtube', self::YT_ID))->getBody());
     }
 
     public function testOversizedUpstreamServesThePlaceholder(): void
@@ -189,7 +198,7 @@ class PosterControllerTest extends FunctionalTest
             new TransportResponse(200, 'image/png', $big)
         );
 
-        $this->assertSame(self::placeholder(), $this->get('videoposter/youtube/' . self::YT_ID)->getBody());
+        $this->assertSame(self::placeholder(), $this->get(self::url('youtube', self::YT_ID))->getBody());
     }
 
     public function testRedirectIsNotFollowed(): void
@@ -199,7 +208,7 @@ class PosterControllerTest extends FunctionalTest
             new TransportResponse(301, '', '')
         );
 
-        $response = $this->get('videoposter/youtube/' . self::YT_ID);
+        $response = $this->get(self::url('youtube', self::YT_ID));
 
         $this->assertSame(self::placeholder(), $response->getBody());
         foreach ($this->requestedUrls() as $url) {
@@ -218,7 +227,7 @@ class PosterControllerTest extends FunctionalTest
             Injector::inst()->registerService($this->resolver, HostResolver::class);
             Injector::inst()->unregisterNamedObject(PosterFetcher::class);
 
-            $response = $this->get('videoposter/youtube/' . self::YT_ID);
+            $response = $this->get(self::url('youtube', self::YT_ID));
 
             $this->assertSame(self::placeholder(), $response->getBody(), $ip);
             $this->assertSame([], $this->transport->calls, $ip);
@@ -232,8 +241,8 @@ class PosterControllerTest extends FunctionalTest
             new TransportResponse(404, '', '')
         );
 
-        $this->get('videoposter/youtube/' . self::YT_ID);
-        $this->get('videoposter/youtube/' . self::YT_ID);
+        $this->get(self::url('youtube', self::YT_ID));
+        $this->get(self::url('youtube', self::YT_ID));
 
         $this->assertCount(2, $this->transport->calls);
     }
@@ -247,7 +256,7 @@ class PosterControllerTest extends FunctionalTest
             new TransportResponse(200, 'image/png', self::png())
         );
 
-        $response = $this->get('videoposter/vimeo/76979871?h=ab12cd34ef');
+        $response = $this->get(self::url('vimeo', '76979871', 'ab12cd34ef'));
 
         $this->assertSame(self::png(), $response->getBody());
         $urls = $this->requestedUrls();
@@ -270,7 +279,7 @@ class PosterControllerTest extends FunctionalTest
             $this->transport->calls = [];
             $this->transport->append(new TransportResponse(200, 'application/json', json_encode(['thumbnail_url' => $thumb])));
 
-            $response = $this->get('videoposter/vimeo/' . (1000 + $i));
+            $response = $this->get(self::url('vimeo', (string) (1000 + $i)));
 
             $this->assertSame(self::placeholder(), $response->getBody(), $thumb);
             $this->assertCount(1, $this->transport->calls, $thumb);
@@ -281,7 +290,42 @@ class PosterControllerTest extends FunctionalTest
     {
         Config::modify()->set(PosterController::class, 'url_segment', 'media/poster');
 
-        $this->assertSame('/media/poster/youtube/' . self::YT_ID, PosterController::posterLink('youtube', self::YT_ID));
-        $this->assertSame('/media/poster/vimeo/42?h=ab12', PosterController::posterLink('vimeo', '42', 'ab12'));
+        $this->assertStringStartsWith('/media/poster/youtube/' . self::YT_ID . '?s=', PosterController::posterLink('youtube', self::YT_ID));
+        $this->assertStringStartsWith('/media/poster/vimeo/42?h=ab12&s=', PosterController::posterLink('vimeo', '42', 'ab12'));
+    }
+
+    public function testUnsignedOrWronglySignedRequestsAre404WithoutUpstreamRequest(): void
+    {
+        $good = self::url('youtube', self::YT_ID);
+        parse_str((string) parse_url($good, PHP_URL_QUERY), $query);
+        $otherSignature = PosterController::signature('youtube', 'aaaaaaaaaaa');
+
+        foreach ([
+            'videoposter/youtube/' . self::YT_ID,
+            'videoposter/youtube/' . self::YT_ID . '?s=',
+            'videoposter/youtube/' . self::YT_ID . '?s=' . str_repeat('0', strlen($query['s'])),
+            'videoposter/youtube/' . self::YT_ID . '?s=' . $otherSignature,
+            'videoposter/youtube/' . self::YT_ID . '?s[]=' . $query['s'],
+            # The hash is covered by the signature too
+            'videoposter/vimeo/76979871?h=ab12cd34ef&s=' . PosterController::signature('vimeo', '76979871'),
+        ] as $url) {
+            $this->assertSame(404, $this->get($url)->getStatusCode(), $url);
+        }
+        $this->assertSame([], $this->transport->calls);
+    }
+
+    public function testSignatureDependsOnTheSecret(): void
+    {
+        Config::modify()->set(PosterController::class, 'signing_secret', 'one');
+        $one = PosterController::signature('youtube', self::YT_ID);
+        Config::modify()->set(PosterController::class, 'signing_secret', 'two');
+        $two = PosterController::signature('youtube', self::YT_ID);
+
+        $this->assertNotSame($one, $two);
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $one);
+        # A link made with secret "one" no longer works once the secret is "two"
+        $this->transport->append(new TransportResponse(200, 'image/png', self::png()));
+        $this->assertSame(404, $this->get('videoposter/youtube/' . self::YT_ID . '?s=' . $one)->getStatusCode());
+        $this->assertSame(200, $this->get(self::url('youtube', self::YT_ID))->getStatusCode());
     }
 }
