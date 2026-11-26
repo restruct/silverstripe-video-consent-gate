@@ -86,7 +86,7 @@ class VideoGate
      */
     public function render(VideoRef $ref, array $options = []): DBHTMLText
     {
-        $title = trim((string) ($options['title'] ?? ''));
+        $title = static::cleanTitle((string) ($options['title'] ?? ''));
         $provider = $ref->providerLabel();
 
         $poster = $options['poster'] ?? null;
@@ -125,6 +125,24 @@ class VideoGate
         }
 
         return $data->renderWith(static::config()->get('template'));
+    }
+
+    /**
+     * A title safe to hand to the player libraries: valid UTF-8 (Windows-1252 assumed for anything else), no
+     * control characters, and no double quotes or angle brackets. The libraries read the attribute back decoded
+     * and build HTML from it; the gate script patches that, and this is the second layer. A double quote becomes
+     * a single quote, < and > are dropped.
+     */
+    public static function cleanTitle(string $title): string
+    {
+        if (!mb_check_encoding($title, 'UTF-8')) {
+            $title = mb_convert_encoding($title, 'UTF-8', 'Windows-1252');
+        }
+        $title = str_replace(['"', '<', '>'], ["'", '', ''], $title);
+        $title = (string) preg_replace('/[\x00-\x1F\x7F]/u', '', $title);
+        $title = (string) preg_replace('/\s+/u', ' ', $title);
+
+        return trim($title);
     }
 
     /**

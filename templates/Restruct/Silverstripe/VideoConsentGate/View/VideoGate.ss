@@ -15,6 +15,6 @@
     <% if $IsVimeo %>
     <lite-vimeo hidden videoid="$VideoID.ATT"<% if $VideoHash %> videohash="$VideoHash.ATT"<% end_if %><% if $Title %> videotitle="$Title.ATT"<% end_if %> videoplay="$PlayShort.ATT"></lite-vimeo>
     <% else %>
-    <lite-youtube hidden<% if $PlaylistID %> playlistid="$PlaylistID.ATT"<% else %> videoid="$VideoID.ATT"<% end_if %><% if $Title %> videotitle="$Title.ATT"<% end_if %> videoplay="$PlayShort.ATT" posterquality="$PosterQuality.ATT" nocookie params="$YouTubeParams.ATT"></lite-youtube>
+    <lite-youtube hidden<% if $PlaylistID %> playlistid="$PlaylistID.ATT"<% else %> videoid="$VideoID.ATT"<% end_if %><% if $Title %> videotitle="$Title.ATT"<% end_if %> videoplay="$PlayShort.ATT" posterquality="$PosterQuality.ATT" nocookie disablenoscript params="$YouTubeParams.ATT"></lite-youtube>
     <% end_if %>
 </div>

@@ -28,9 +28,63 @@ const ADAPTERS = {
     'consent-studio': new URL('./adapters/consent-studio.js', import.meta.url).href,
 };
 
+// Both libraries build their player iframe as an HTML string with the title interpolated into title="...".
+// getAttribute() hands back the decoded title, so a title with a quote would break out of that attribute (DOM XSS).
+// The patches below build the iframe with DOM APIs instead; the server also takes quotes and angle brackets out of
+// titles (VideoGate::cleanTitle), as a second layer.
+
+// Build an iframe element; every value goes in through setAttribute, never through HTML parsing
+const createPlayerIframe = (src, title) => {
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('frameborder', '0');
+    iframe.setAttribute('allow', 'accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture');
+    iframe.setAttribute('allowfullscreen', '');
+    iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+    if (title) iframe.setAttribute('title', title);
+    iframe.setAttribute('src', src);
+    return iframe;
+};
+
+// lite-youtube 1.9.0: DOM-built iframe (same URL as the library builds), and no <noscript> copy, which the library
+// also builds from that HTML string. Shorts mode (the "short" attribute) is not used by the gate markup.
+export const patchLiteYouTube = () => {
+    const LiteYT = customElements.get('lite-youtube');
+    if (!LiteYT || LiteYT.prototype.vcgPatched) return;
+    LiteYT.prototype.vcgPatched = true;
+
+    LiteYT.prototype.injectSearchNoScript = function () {};
+
+    LiteYT.prototype.addIframe = function (isIntersectionObserver = false) {
+        if (this.isIframeLoaded) return;
+        const host = this.noCookie ? 'https://www.youtube-nocookie.com' : 'https://www.youtube.com';
+        const playlistId = this.getAttribute('playlistid');
+        const videoId = this.getAttribute('videoid') || '';
+        const src = new URL(playlistId ? '/embed/' : `/embed/${encodeURIComponent(videoId)}`, host);
+        if (playlistId) {
+            src.searchParams.set('listType', 'playlist');
+            src.searchParams.set('list', playlistId);
+        }
+        src.searchParams.set('autoplay', isIntersectionObserver ? '0' : '1');
+        if (this.autoPause) src.searchParams.set('enablejsapi', '1');
+        src.searchParams.set('start', this.videoStartAt);
+        new URLSearchParams(this.getAttribute('params') || '').forEach((value, key) => src.searchParams.set(key, value));
+
+        const iframe = createPlayerIframe(src.href, this.getAttribute('videotitle') || 'Video');
+        iframe.setAttribute('credentialless', '');
+        this.domRefFrame.append(iframe);
+        this.domRefFrame.classList.add('activated');
+        this.isIframeLoaded = true;
+        this.dispatchEvent(new CustomEvent('liteYoutubeIframeLoaded', {
+            detail: { videoId: this.videoId },
+            bubbles: true,
+            cancelable: true,
+        }));
+    };
+};
+
 // lite-vimeo 0.1.4 does not know unlisted videos in its thumbnail lookup, and only autoplays when autoload is set.
 // After the placeholder click the visitor asked to play, so autoplay; keep dnt=1 and pass the hash (h=).
-const patchLiteVimeo = () => {
+export const patchLiteVimeo = () => {
     const LiteVimeo = customElements.get('lite-vimeo');
     if (!LiteVimeo || LiteVimeo.prototype.vcgPatched) return;
     LiteVimeo.prototype.vcgPatched = true;
@@ -44,7 +98,7 @@ const patchLiteVimeo = () => {
             const apiResponse = await (await fetch(apiUrl)).json();
             const tnLarge = apiResponse.thumbnail_url;
             const imgId = (tnLarge.substr(tnLarge.lastIndexOf('/') + 1)).split('_')[0];
-            const base = `https://i.vimeocdn.com/video/${imgId}`;
+            const base = `https://i.vimeocdn.com/video/${encodeURIComponent(imgId)}`;
             this.domRefImg.webp.srcset = `${base}.webp?mw=1100&mh=619&q=70`;
             this.domRefImg.jpeg.srcset = `${base}.jpg?mw=1100&mh=619&q=70`;
             this.domRefImg.fallback.src = `${base}.jpg?mw=1100&mh=619&q=70`;
@@ -57,17 +111,13 @@ const patchLiteVimeo = () => {
 
     LiteVimeo.prototype.addIframe = function () {
         if (this.iframeLoaded) return;
-        const srcUrl = new URL(`https://player.vimeo.com/video/${this.videoId}`);
+        const srcUrl = new URL(`https://player.vimeo.com/video/${encodeURIComponent(this.getAttribute('videoid') || '')}`);
         srcUrl.searchParams.set('dnt', '1');
         srcUrl.searchParams.set('autoplay', '1');
-        if (this.videoHash) srcUrl.searchParams.set('h', this.videoHash);
+        const hash = this.getAttribute('videohash');
+        if (hash) srcUrl.searchParams.set('h', hash);
         if (this.videoStartAt) srcUrl.hash = `t=${this.videoStartAt}`;
-        const iframe = document.createElement('iframe');
-        iframe.setAttribute('frameborder', '0');
-        iframe.setAttribute('allow', 'accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture');
-        iframe.setAttribute('allowfullscreen', '');
-        iframe.src = srcUrl.href;
-        this.domRefFrame.append(iframe);
+        this.domRefFrame.append(createPlayerIframe(srcUrl.href, this.getAttribute('videotitle') || ''));
         this.domRefFrame.classList.add('lvo-activated');
         this.iframeLoaded = true;
     };
@@ -76,8 +126,11 @@ const patchLiteVimeo = () => {
     document.querySelectorAll('lite-vimeo[videohash]').forEach((el) => el.initImagePlaceholder());
 };
 
+// Patched right after the module is evaluated: customElements.define() upgrades existing elements synchronously,
+// but addIframe only runs on a click, which the gate forwards after whenDefined() plus 50ms
 const loadLibrary = (tag) => import(LIBS[tag]).then(() => {
     if (tag === 'lite-vimeo') patchLiteVimeo();
+    if (tag === 'lite-youtube') patchLiteYouTube();
 });
 
 // Settings come from the first gate on the page (they are page-wide config, repeated on each gate)

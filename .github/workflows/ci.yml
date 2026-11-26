@@ -187,8 +187,8 @@ jobs:
       - name: Syntax check every PHP file
         run: find src tests -name '*.php' -print0 | xargs -0 -n1 php -l
 
-  lint-js:
-    name: Lint JS (syntax)
+  js:
+    name: JS (syntax, player sinks)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -198,3 +198,7 @@ jobs:
           for f in $(find client/dist -name '*.js'); do
             node --check --input-type=module < "$f" || exit 1
           done
+      - name: Player sink tests
+        # The vendored players build their iframe from an HTML string with the title in it; the gate patches that.
+        # Node's own test runner with minimal DOM stubs, no npm install.
+        run: node --test tests/js/*.test.mjs
