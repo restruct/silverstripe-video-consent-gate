@@ -21,11 +21,20 @@ class IpGuard
     ];
 
     /**
-     * IPv6 ranges refused outright. Ranges that embed an IPv4 address (mapped, compatible, NAT64, 6to4) are not
-     * listed here: their IPv4 part is checked instead, see embeddedIpv4().
+     * IPv6 ranges refused outright. Ranges that embed an IPv4 address (mapped, compatible, well-known NAT64,
+     * 6to4) are not listed here: their IPv4 part is checked instead, see embeddedIpv4(). Checked before that
+     * extraction, so a blocked range wins over an embedded public address.
      */
     private const BLOCKED_V6 = [
-        '::/128', '::1/128', '100::/64', '2001::/32', '2001:db8::/32', 'fc00::/7', 'fe80::/10', 'fec0::/10', 'ff00::/8',
+        '::/128', '::1/128',
+        # IPv4-translated (SIIT, RFC 7915): not routable to the public internet as such
+        '::ffff:0:0:0/96',
+        # local-use NAT64 (RFC 8215), discard-only (RFC 6666)
+        '64:ff9b:1::/48', '100::/64',
+        # Teredo, benchmarking, ORCHID, ORCHIDv2, documentation (2001:db8::/32 and 3fff::/20)
+        '2001::/32', '2001:2::/48', '2001:10::/28', '2001:20::/28', '2001:db8::/32', '3fff::/20',
+        # SRv6 SIDs (RFC 9602), unique local, link-local, site-local (deprecated), multicast
+        '5f00::/16', 'fc00::/7', 'fe80::/10', 'fec0::/10', 'ff00::/8',
     ];
 
     public static function isPublic(string $ip): bool
@@ -39,13 +48,15 @@ class IpGuard
             return false;
         }
 
+        if (self::inAnyRange($ip, self::BLOCKED_V6)) {
+            return false;
+        }
         $v4 = self::embeddedIpv4($ip);
         if ($v4 !== null) {
             return self::isPublic($v4);
         }
 
-        return !self::inAnyRange($ip, self::BLOCKED_V6)
-            && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+        return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
     }
 
     /**
