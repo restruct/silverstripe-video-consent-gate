@@ -3,6 +3,8 @@
 namespace Restruct\Silverstripe\VideoConsentGate\Control;
 
 use Psr\SimpleCache\CacheInterface;
+use Psr\Log\LoggerInterface;
+use Restruct\Silverstripe\VideoConsentGate\Model\VideoGateSecret;
 use Restruct\Silverstripe\VideoConsentGate\Model\VideoRef;
 use Restruct\Silverstripe\VideoConsentGate\Poster\PosterFetcher;
 use SilverStripe\Control\Controller;
@@ -23,7 +25,7 @@ use Throwable;
  *   /<url_segment>/vimeo/<numeric id>[?h=<hash>]   (hash for unlisted videos)
  *
  * Every link carries s=<HMAC-SHA256 over provider|id|hash with a site secret>, and a request without a valid
- * signature is a 404 before anything else happens: the endpoint only fetches posters for videos this site
+ * signature gets the neutral placeholder (short max-age) before anything else happens: the endpoint only fetches posters for videos this site
  * itself rendered, not for any id a third party cares to enumerate.
  *
  * The Director rule for the default segment ships in _config/config.yml. Fetching and the SSRF guards live in
@@ -63,10 +65,16 @@ class PosterController extends Controller
     private static string $placeholder_image = 'restruct/silverstripe-video-consent-gate:client/dist/images/poster-placeholder.png';
 
     /**
-     * Secret for the s= signature. Empty: SS_VIDEO_CONSENT_GATE_SECRET from the environment, else a value derived
-     * from this install (see signingSecret()). Changing it invalidates every poster link already in caches.
+     * Secret for the s= signature. Empty: SS_VIDEO_CONSENT_GATE_SECRET from the environment, else a random secret
+     * generated once and stored in the database (Model\VideoGateSecret). Changing it invalidates every poster
+     * link already in caches.
      */
     private static string $signing_secret = '';
+
+    /**
+     * Resolved secret, memoised per process
+     */
+    private static ?string $resolvedSecret = null;
 
     private static $url_handlers = [
         '$Provider!/$ID!' => 'index',
@@ -103,27 +111,47 @@ class PosterController extends Controller
     }
 
     /**
-     * The configured secret, else SS_VIDEO_CONSENT_GATE_SECRET, else one derived from this install's base path
-     * and database settings. The derived value is only as secret as those settings: set a real one in production.
+     * The configured secret, else SS_VIDEO_CONSENT_GATE_SECRET, else the random one stored in the database. Never
+     * derived from install settings (paths, database credentials), which are neither secret nor stable enough.
      */
     protected static function signingSecret(): string
     {
         $secret = (string) static::config()->get('signing_secret');
-        if ($secret === '') {
-            $secret = (string) Environment::getEnv('SS_VIDEO_CONSENT_GATE_SECRET');
+        if ($secret !== '') {
+            return $secret;
         }
-        if ($secret === '') {
-            $secret = hash('sha256', implode('|', [
-                'video-consent-gate',
-                BASE_PATH,
-                (string) Environment::getEnv('SS_DATABASE_SERVER'),
-                (string) Environment::getEnv('SS_DATABASE_NAME'),
-                (string) Environment::getEnv('SS_DATABASE_USERNAME'),
-                (string) Environment::getEnv('SS_DATABASE_PASSWORD'),
-            ]));
+        $secret = (string) Environment::getEnv('SS_VIDEO_CONSENT_GATE_SECRET');
+        if ($secret !== '') {
+            return $secret;
+        }
+        if (self::$resolvedSecret !== null) {
+            return self::$resolvedSecret;
         }
 
-        return $secret;
+        if (Director::isLive()) {
+            Injector::inst()->get(LoggerInterface::class)->notice(
+                'video-consent-gate: no SS_VIDEO_CONSENT_GATE_SECRET set; poster links are signed with a secret stored '
+                . 'in the database. Set SS_VIDEO_CONSENT_GATE_SECRET in the environment (a long random string).'
+            );
+        }
+        try {
+            self::$resolvedSecret = VideoGateSecret::current();
+        } catch (Throwable $e) {
+            # No table yet (before dev/build): links signed with a per-process secret simply get the placeholder
+            # elsewhere, which is the safe outcome
+            Injector::inst()->get(LoggerInterface::class)->warning('video-consent-gate: cannot read the signing secret: ' . $e->getMessage());
+            self::$resolvedSecret = bin2hex(random_bytes(32));
+        }
+
+        return self::$resolvedSecret;
+    }
+
+    /**
+     * Forget the memoised secret (tests, or after rotating the stored one)
+     */
+    public static function resetSigningSecret(): void
+    {
+        self::$resolvedSecret = null;
     }
 
     public function index(HTTPRequest $request): HTTPResponse
@@ -134,9 +162,7 @@ class PosterController extends Controller
         $signature = $request->getVar('s');
 
         # Validate before anything is built into an upstream URL or a cache key
-        if (!is_string($hash ?? '') || !is_string($signature) || $signature === ''
-            || !hash_equals(static::signature($provider, $id, $hash === '' ? null : $hash), $signature)
-        ) {
+        if (!is_string($hash ?? '')) {
             return $this->httpError(404);
         }
         $ref = match ($provider) {
@@ -146,6 +172,12 @@ class PosterController extends Controller
         };
         if (!$ref) {
             return $this->httpError(404);
+        }
+        # A link this site did not sign: the neutral placeholder, briefly cached, without touching cache or upstream
+        if (!is_string($signature) || $signature === ''
+            || !hash_equals(static::signature($provider, $id, $hash === '' ? null : $hash), $signature)
+        ) {
+            return $this->placeholderResponse();
         }
 
         $key = $ref->provider . '_' . $ref->id . ($ref->hash ? '_' . $ref->hash : '');
