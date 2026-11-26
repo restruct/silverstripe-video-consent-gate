@@ -40,7 +40,8 @@ class CurlTransportTest extends SapphireTest
         $router = __DIR__ . '/fixtures/upstream-router.php';
         for ($try = 0; $try < 5 && !self::$server; $try++) {
             $port = random_int(20000, 40000);
-            $env = array_merge(getenv(), ['VCG_HIT_LOG' => self::$hitLog]);
+            # Several workers: the dripping response must not block the requests of the tests after it
+            $env = array_merge(getenv(), ['VCG_HIT_LOG' => self::$hitLog, 'PHP_CLI_SERVER_WORKERS' => '4']);
             $proc = proc_open(
                 [PHP_BINARY, '-S', "127.0.0.2:$port", $router],
                 [0 => ['pipe', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
@@ -122,11 +123,21 @@ class CurlTransportTest extends SapphireTest
     public function testSizeCapWithDeclaredLength(): void
     {
         $this->assertNull($this->transport()->get('https://i.ytimg.com/big.jpg', '127.0.0.2', self::LIMITS));
+
+        # Control: the same response within a larger cap arrives, so the null above is the cap, not a failure
+        $limits = ['max_bytes' => 400000] + self::LIMITS;
+        $this->assertSame(300000, strlen((string) $this->transport()->get('https://i.ytimg.com/big.jpg', '127.0.0.2', $limits)?->body));
     }
 
     public function testSizeCapWhileStreaming(): void
     {
+        $start = microtime(true);
         $this->assertNull($this->transport()->get('https://i.ytimg.com/bigchunked.jpg', '127.0.0.2', self::LIMITS));
+        # Aborted by the cap, well before the total timeout
+        $this->assertLessThan(0.9, microtime(true) - $start);
+
+        $limits = ['max_bytes' => 400000] + self::LIMITS;
+        $this->assertGreaterThan(300000, strlen((string) $this->transport()->get('https://i.ytimg.com/bigchunked.jpg', '127.0.0.2', $limits)?->body));
     }
 
     public function testRedirectIsReturnedNotFollowed(): void
