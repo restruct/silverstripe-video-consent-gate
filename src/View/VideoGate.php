@@ -131,20 +131,16 @@ class VideoGate
     /**
      * Placeholder for a YouTube/Vimeo embed the lite players cannot show (a channel live stream, a Vimeo event, a
      * URL this module does not parse): the same placeholder and note, with a link to the provider instead of a
-     * player. Nothing is loaded before the visitor follows the link.
+     * player. Nothing is loaded before the visitor follows the link. Without a usable provider link (srcdoc,
+     * look-alike host) the placeholder only shows the note.
      *
      * @param string $provider VideoRef::YOUTUBE or VideoRef::VIMEO
      * @param array{title?: string, width?: int|string, height?: int|string} $options
      */
-    public function renderExternal(string $url, string $provider, array $options = []): ?DBHTMLText
+    public function renderExternal(?string $url, string $provider, array $options = []): DBHTMLText
     {
-        $url = trim($url);
-        if (str_starts_with($url, '//')) {
-            $url = 'https:' . $url;
-        }
-        if (!in_array(strtolower((string) parse_url($url, PHP_URL_SCHEME)), ['http', 'https'], true)) {
-            return null;
-        }
+        # Only a rebuilt link on a provider host; otherwise the placeholder has no link at all
+        $url = $url === null ? null : VideoRef::providerLinkUrl($url);
         $label = $provider === VideoRef::VIMEO ? 'Vimeo' : 'YouTube';
         $arrayData = class_exists('SilverStripe\\Model\\ArrayData') ? 'SilverStripe\\Model\\ArrayData' : 'SilverStripe\\View\\ArrayData';
         $data = $arrayData::create([

@@ -70,16 +70,11 @@ final class VideoRef
      */
     public static function fromUrl(string $url): ?self
     {
-        $url = trim($url);
-        # Protocol-relative embeds (//www.youtube.com/embed/...) are common in pasted iframes
-        if (str_starts_with($url, '//')) {
-            $url = 'https:' . $url;
-        }
-        $parts = parse_url($url);
-        if (!$parts || !in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https'], true)) {
+        $parts = self::normaliseUrl($url);
+        if (!$parts) {
             return null;
         }
-        $host = strtolower($parts['host'] ?? '');
+        $host = $parts['host'];
         $path = $parts['path'] ?? '';
         parse_str($parts['query'] ?? '', $query);
         parse_str($parts['fragment'] ?? '', $fragment);
@@ -153,27 +148,91 @@ final class VideoRef
     }
 
     /**
-     * Whether a URL points at a YouTube or Vimeo host, recognised as a video or not. The iframe filter gates
-     * anything on these hosts, so an embed this class cannot parse still does not load before consent.
+     * Parses an http(s) URL the way a browser repairs it before loading: leading/trailing control characters and
+     * spaces trimmed, tab/CR/LF removed anywhere, "\\" read as "/", missing or extra slashes after the scheme
+     * fixed ("https:www...", "https:/\\..."), protocol-relative "//" taken as https, the host percent-decoded,
+     * lower-cased and stripped of a trailing dot. Null for anything that is not http(s) with a host.
+     *
+     * @return array{scheme: string, host: string, path: string, query: string, fragment: string, user: bool, port: ?int}|null
      */
-    public static function isProviderUrl(string $url): ?string
+    public static function normaliseUrl(string $url): ?array
     {
-        $url = trim($url);
+        $url = trim($url, "\x00..\x20");
+        $url = str_replace(["\t", "\n", "\r", '\\'], ['', '', '', '/'], $url);
         if (str_starts_with($url, '//')) {
             $url = 'https:' . $url;
         }
-        $host = strtolower((string) parse_url($url, PHP_URL_HOST));
-        if ($host === '') {
+        if (!preg_match('~^(https?):/*~i', $url, $m)) {
             return null;
         }
-        if (self::isYouTubeHost($host)) {
+        $url = strtolower($m[1]) . '://' . substr($url, strlen($m[0]));
+        $parts = parse_url($url);
+        if (!$parts || empty($parts['host'])) {
+            return null;
+        }
+        $host = rtrim(strtolower(rawurldecode($parts['host'])), '.');
+        if ($host === '' || preg_match('/[^a-z0-9.\-\[\]:]/', $host)) {
+            return null;
+        }
+
+        return [
+            'scheme' => $parts['scheme'],
+            'host' => $host,
+            'path' => $parts['path'] ?? '',
+            'query' => $parts['query'] ?? '',
+            'fragment' => $parts['fragment'] ?? '',
+            'user' => isset($parts['user']) || isset($parts['pass']),
+            'port' => $parts['port'] ?? null,
+        ];
+    }
+
+    /**
+     * Which provider a URL mentions, if any: "youtube" or "vimeo". Deliberately loose (fail closed): any mention of
+     * youtube, youtu.be, ytimg or vimeo in the URL, percent-decoded, counts, look-alike hosts and URLs carried in a
+     * query included. The iframe filter gates everything this returns a provider for, so an embed the module
+     * cannot play still does not load before consent.
+     */
+    public static function isProviderUrl(string $url): ?string
+    {
+        $decoded = strtolower($url);
+        for ($i = 0; $i < 3 && str_contains($decoded, '%'); $i++) {
+            $decoded = rawurldecode($decoded);
+        }
+        $decoded = str_replace('\\', '/', $decoded);
+        if (preg_match('/youtube|youtu\.be|ytimg/', $decoded)) {
             return self::YOUTUBE;
         }
-        if ($host === 'vimeo.com' || str_ends_with($host, '.vimeo.com')) {
+        if (str_contains($decoded, 'vimeo')) {
             return self::VIMEO;
         }
 
         return null;
+    }
+
+    /**
+     * A safe link to the provider for a URL the players cannot show: rebuilt as https://<host><path>?<query> from
+     * the normalised URL (no credentials, port or fragment), and only when the host is one of the providers' own.
+     * Null when the raw URL holds a backslash or control character (browsers and this parser could disagree on
+     * its host) or the host is not a provider host.
+     */
+    public static function providerLinkUrl(string $url): ?string
+    {
+        if (preg_match('/[\\\\\x00-\x1f\x7f]/', trim($url))) {
+            return null;
+        }
+        $parts = self::normaliseUrl($url);
+        if (!$parts || !self::isProviderHost($parts['host'])) {
+            return null;
+        }
+
+        return 'https://' . $parts['host'] . $parts['path'] . ($parts['query'] !== '' ? '?' . $parts['query'] : '');
+    }
+
+    public static function isProviderHost(string $host): bool
+    {
+        return self::isYouTubeHost($host)
+            || in_array($host, ['music.youtube.com', 'youtube.googleapis.com', 'vimeo.com'], true)
+            || str_ends_with($host, '.vimeo.com');
     }
 
     private static function isYouTubeHost(string $host): bool
