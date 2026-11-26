@@ -253,4 +253,22 @@ class IframeRewriterTest extends SapphireTest
         $this->assertStringContainsString('videoid="dQw4w9WgXcQ"', $out);
         $this->assertStringContainsString('videotitle="Slash"', $out);
     }
+
+    /**
+     * The scan must be linear in the page size: no re-searching the rest of the page for every tag.
+     * Generous bound, so it holds on a slow CI runner.
+     */
+    public function testManyProtectedBlocksStayFast(): void
+    {
+        $block = '<script>var x = 1; /* ' . str_repeat('a', 500) . ' */</script><p>text</p>';
+        $html = str_repeat($block, 3000) . '<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>';
+        $this->assertGreaterThan(1400000, strlen($html));
+
+        $start = microtime(true);
+        $out = $this->rewriter->rewrite($html);
+        $elapsed = microtime(true) - $start;
+
+        $this->assertTrue(str_contains($out, 'videoid="dQw4w9WgXcQ"'), 'gated');
+        $this->assertLessThan(0.5, $elapsed, sprintf('took %.2fs', $elapsed));
+    }
 }
