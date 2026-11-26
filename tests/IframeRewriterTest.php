@@ -17,6 +17,8 @@ class IframeRewriterTest extends SapphireTest
     protected function setUp(): void
     {
         parent::setUp();
+        # Rendering signs poster links; a fixed secret keeps this database-less test off the real database
+        \SilverStripe\Core\Config\Config::modify()->set(\Restruct\Silverstripe\VideoConsentGate\Control\PosterController::class, 'signing_secret', 'test-secret');
         i18n::set_locale('en_US');
         $this->rewriter = IframeRewriter::create();
     }

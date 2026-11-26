@@ -11,6 +11,13 @@ use SilverStripe\ORM\FieldType\DBField;
  */
 class VideoGatedTemplateMethodTest extends SapphireTest
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        # Rendering signs poster links; a fixed secret keeps this database-less test off the real database
+        \SilverStripe\Core\Config\Config::modify()->set(\Restruct\Silverstripe\VideoConsentGate\Control\PosterController::class, 'signing_secret', 'test-secret');
+    }
+
     private const IFRAME = '<p>x</p><iframe src="https://player.vimeo.com/video/76979871?h=ab12cd34ef"></iframe>';
 
     public function testHtmlTextHasVideoGated(): void

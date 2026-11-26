@@ -11,6 +11,13 @@ use SilverStripe\Dev\SapphireTest;
  */
 class ConsentAdapterConfigTest extends SapphireTest
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        # Rendering signs poster links; a fixed secret keeps this database-less test off the real database
+        \SilverStripe\Core\Config\Config::modify()->set(\Restruct\Silverstripe\VideoConsentGate\Control\PosterController::class, 'signing_secret', 'test-secret');
+    }
+
     private static function html(): string
     {
         return (string) VideoGate::forUrl('https://youtu.be/dQw4w9WgXcQ')->forTemplate();
