@@ -85,7 +85,7 @@ jobs:
         # The module needs a booted Silverstripe app to be tested. It is required through a PATH repository,
         # symlinked on purpose: /tests is export-ignore in .gitattributes, so a dist install has no tests.
         # A path dependency's autoload-dev is not loaded, hence the test namespace in the host's autoload-dev.
-        # The tests bring their own record class, so the host needs no Page class or theme.
+        # The tests need no Page class or theme of the host.
         run: |
           mkdir -p app-host
           cd app-host
