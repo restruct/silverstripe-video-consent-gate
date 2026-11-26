@@ -40,13 +40,8 @@ class IframeRewriter
      */
     protected int $replaced = 0;
 
-    # An <iframe ...> start tag (quoted attribute values may contain ">"), then optionally its fallback content
-    # and end tag, without running into a following iframe. A paragraph holding nothing but the iframe is taken
-    # along, because the gate is a <div> and a <div> cannot sit inside a <p>.
-    private const PATTERN = '~(?<p><p\b[^>]*>\s*)?(?<tag><iframe\b(?:[^>"\']|"[^"]*"|\'[^\']*\')*>)(?<end>(?:(?!<iframe\b).)*?</iframe\s*>)?(?(p)(?<pend>\s*</p\s*>)|)~is';
-
-    # Elements whose content is code or inert markup; they are split off and passed through untouched
-    private const PROTECTED_PATTERN = '~(<(script|style|textarea|noscript|template)\b(?:[^>"\']|"[^"]*"|\'[^\']*\')*>.*?</\2\s*>)~is';
+    # Elements whose content is code or inert markup; they are passed through untouched
+    private const PROTECTED_TAGS = ['script', 'style', 'textarea', 'noscript', 'template'];
 
     public function setIncludeRequirements(bool $include): static
     {
@@ -60,6 +55,12 @@ class IframeRewriter
         return $this->replaced;
     }
 
+    /**
+     * Located with string scanning (strpos), not one big regex: PCRE has backtrack and JIT stack limits, and a
+     * failed match there would hand the page back unchanged, raw iframes included. Regexes are only applied to
+     * small, bounded pieces (one start tag, a short tail), and their failure only skips that one iframe's
+     * paragraph cleanup or logs it, never the rewrite.
+     */
     public function rewrite(string $html): string
     {
         $this->replaced = 0;
@@ -67,42 +68,141 @@ class IframeRewriter
             return $html;
         }
 
-        $parts = preg_split(self::PROTECTED_PATTERN, $html, -1, PREG_SPLIT_DELIM_CAPTURE);
-        # On a regex failure (backtrack limit on a pathological input) leave the content as it was
-        if ($parts === false) {
-            return $html;
-        }
-
         $out = '';
-        # With one capture group inside another, preg_split yields: text, protected block, inner tag name, text...
-        for ($i = 0, $n = count($parts); $i < $n; $i++) {
-            if ($i % 3 === 0) {
-                $out .= $this->rewriteSegment($parts[$i]);
-            } elseif ($i % 3 === 1) {
-                $out .= $parts[$i];
+        $pos = 0;
+        $length = strlen($html);
+        while ($pos < $length) {
+            [$next, $name] = $this->nextTag($html, $pos);
+            if ($next === null) {
+                $out .= substr($html, $pos);
+                break;
             }
+
+            if ($name !== 'iframe') {
+                # Protected element: copy through to the end of its closing tag (or to the end of the input)
+                $close = stripos($html, '</' . $name, $next + 1);
+                $closeEnd = $close === false ? false : strpos($html, '>', $close);
+                $end = $closeEnd === false ? $length : $closeEnd + 1;
+                $out .= substr($html, $pos, $end - $pos);
+                $pos = $end;
+                continue;
+            }
+
+            $tagEnd = $this->startTagEnd($html, $next);
+            if ($tagEnd === null) {
+                # A start tag that never closes is not markup a browser would load: leave the rest as it is
+                $out .= substr($html, $pos);
+                break;
+            }
+            $tag = substr($html, $next, $tagEnd - $next);
+
+            # Fallback content and the end tag belong to the iframe, unless another iframe starts first
+            $end = $tagEnd;
+            $close = stripos($html, '</iframe', $tagEnd);
+            $another = stripos($html, '<iframe', $tagEnd);
+            if ($close !== false && ($another === false || $close < $another)) {
+                $closeEnd = strpos($html, '>', $close);
+                $end = $closeEnd === false ? $length : $closeEnd + 1;
+            }
+
+            $before = substr($html, $pos, $next - $pos);
+            $gate = $this->gateFor($tag);
+            if ($gate === null) {
+                $out .= $before . substr($html, $next, $end - $next);
+                $pos = $end;
+                continue;
+            }
+            $this->replaced++;
+
+            # A paragraph holding nothing but the iframe goes too: the gate is a <div>, which cannot sit in a <p>
+            $after = substr($html, $end, 64);
+            if ($this->matches('~^\s*</p\s*>~i', $after, $closeP)) {
+                $tail = substr($out . $before, -256);
+                if ($this->matches('~<p\b[^<>]*>\s*$~i', $tail, $openP)) {
+                    $combined = $out . $before;
+                    $out = substr($combined, 0, strlen($combined) - strlen($openP[0]));
+                    $before = '';
+                    $end += strlen($closeP[0]);
+                }
+            }
+
+            $out .= $before . $gate;
+            $pos = $end;
         }
 
         return $this->replaced ? $out : $html;
     }
 
-    protected function rewriteSegment(string $html): string
+    /**
+     * Position and lower-case name of the next <iframe or protected start tag at or after $from
+     *
+     * @return array{0: ?int, 1: ?string}
+     */
+    protected function nextTag(string $html, int $from): array
     {
-        if (stripos($html, '<iframe') === false) {
-            return $html;
+        $best = null;
+        $bestName = null;
+        foreach (array_merge(['iframe'], self::PROTECTED_TAGS) as $name) {
+            $search = $from;
+            while (($found = stripos($html, '<' . $name, $search)) !== false) {
+                # The name must end there (<scripts> is not <script>)
+                $char = $html[$found + strlen($name) + 1] ?? '';
+                if ($char === '' || strpbrk($char, " \t\n\r\f/>") !== false) {
+                    break;
+                }
+                $search = $found + 1;
+            }
+            if ($found !== false && ($best === null || $found < $best)) {
+                $best = $found;
+                $bestName = $name;
+            }
         }
 
-        $result = preg_replace_callback(self::PATTERN, function (array $m): string {
-            $replacement = $this->gateFor($m['tag']);
-            if ($replacement === null) {
-                return $m[0];
+        return [$best, $bestName];
+    }
+
+    /**
+     * Offset just past the ">" that ends the start tag at $start, honouring quoted attribute values
+     */
+    protected function startTagEnd(string $html, int $start): ?int
+    {
+        $length = strlen($html);
+        $quote = null;
+        for ($i = $start + 1; $i < $length; $i++) {
+            $char = $html[$i];
+            if ($quote !== null) {
+                if ($char === $quote) {
+                    $quote = null;
+                }
+            } elseif ($char === '"' || $char === "'") {
+                $quote = $char;
+            } elseif ($char === '>') {
+                return $i + 1;
+            } elseif ($char === '<') {
+                # Unquoted "<" before the end: the tag was cut off
+                return null;
             }
-            $this->replaced++;
+        }
 
-            return $replacement;
-        }, $html);
+        return null;
+    }
 
-        return $result ?? $html;
+    /**
+     * preg_match on a small piece; a PCRE failure is logged and counts as "no match"
+     *
+     * @param array<int, string> $m
+     */
+    protected function matches(string $pattern, string $subject, ?array &$m = null): bool
+    {
+        $result = preg_match($pattern, $subject, $m);
+        if ($result === false) {
+            \SilverStripe\Core\Injector\Injector::inst()->get(\Psr\Log\LoggerInterface::class)
+                ->warning('video-consent-gate: PCRE error ' . preg_last_error_msg() . ' in IframeRewriter');
+
+            return false;
+        }
+
+        return $result === 1;
     }
 
     /**
