@@ -116,7 +116,9 @@ Restruct\Silverstripe\VideoConsentGate\View\VideoGate:
 YouTube/Vimeo iframes that editors paste into content (or that oEmbed inserted) bypass the gate. Two ways to gate
 them, both leaving the stored content unchanged:
 
-**Whole responses** (the usual choice): an HTTP middleware, registered by the module and **off by default**.
+**Whole responses** (the usual choice): an HTTP middleware, registered by the module, its iframe rewriting
+**off by default**. (The same middleware adds missing gate assets to cached gate markup, on by default and
+independent of `enabled`: see "Cached gate markup".)
 
 ```yaml
 Restruct\Silverstripe\VideoConsentGate\Filter\IframeFilterMiddleware:
@@ -141,13 +143,62 @@ unrecognised id) becomes a placeholder with the same note; it links out to the p
 rebuilt from its parsed parts) only when the host really is the provider's. Other iframes are left alone.
 
 Because the middleware runs after the page was rendered, it adds the gate stylesheet before `</head>` and
-the script before `</body>` itself, unless the page already loads the gate script. Running it twice changes
-nothing more.
+the script before `</body>` itself, each unless the page already loads it. Running it twice changes nothing more.
 
 **One field**: `$Content.VideoGated` in a template (an extension on `DBHTMLText`), or
 `IframeRewriter::create()->rewrite($html)` from PHP.
 
 The module does not replace the `HTMLText` field class, so it does not clash with modules that do.
+
+## Cached gate markup
+
+Rendering a gate adds its script and stylesheet through `Requirements` in that same request. Gate HTML served
+from a cache was rendered in an earlier request, so nothing adds them and the page shows an unstyled placeholder
+with a play button that does nothing. That happens with core's embed shortcode cache (`EmbedShortcodeProvider`
+returns cached HTML without rendering, so a project template calling `$VideoGate` there is skipped), with
+`<% cached %>` blocks, and with static or full-page caches that store a fragment. Two safety nets, both on by
+default:
+
+1. **The middleware adds what is missing.** `IframeFilterMiddleware` (registered by the module) adds the stylesheet
+   before `</head>` and the script before `</body>` to a front-end HTML document that contains a gate
+   (`data-vcg`, or `data-vcg-external` for a link-out placeholder, which only needs the stylesheet) but no
+   `<link>`/`<script>` for that file. It works whether or not its iframe rewriting (`enabled`) is on:
+
+   ```yaml
+   Restruct\Silverstripe\VideoConsentGate\Filter\IframeFilterMiddleware:
+     # default true; false leaves pages with cached gate markup as they are
+     add_missing_assets: true
+   ```
+
+   On by default because it only acts when a gate is present and its assets are not: any other response, HEAD
+   requests, 304 and other body-less or redirect responses, non-HTML, the CMS, dev tools and AJAX fragments (no
+   `</head>`) pass through byte for byte, at the cost of one string search per front-end HTML page. Without it,
+   a cached gate is broken until the cache expires. A page served by a full-page cache that stores the final
+   response (a CDN, a static publisher rendering through the app) already has the assets, because the middleware
+   ran when it was rendered.
+
+2. **The gate markup carries its own fallback**, for sites that remove the middleware or put a cache in front of
+   it that stores fragments: a module script tag inside each gate, and the stylesheet URL as `data-vcg-css`. The
+   script adds the stylesheet to `<head>` when no `<link>` on the page loads that file. It is a `src` script with
+   no inline code, so a `script-src 'self'` Content Security Policy allows it (under a nonce-only policy it is
+   blocked like any script without the nonce; the middleware still covers that case). The URLs are the ones
+   `Requirements` uses, and a browser runs a module script once per URL, so the extra tags cost nothing when
+   `Requirements` loads the script too; if cached markup carries an older URL (another `?m=`), the second copy
+   finds every gate already handled and the stylesheet already linked, and does nothing. Link-out placeholders
+   carry only `data-vcg-css` (nothing in them may load anything by itself); the middleware covers them. Switch the
+   fallback off with:
+
+   ```yaml
+   Restruct\Silverstripe\VideoConsentGate\View\VideoGate:
+     template_asset_fallback: false
+   ```
+
+Neither adds anything when `VideoGate.include_requirements` is off: the project loads the assets itself, so make
+sure every page that can show a gate does. The same goes for gates rendered with `'requirements' => false` (no
+template fallback; the middleware still adds assets to the page). If you combine the gate files into a bundle
+under another name with `Requirements::combine_files()`, switch `include_requirements` off as well, or the
+middleware adds the originals next to the bundle. Markup cached by 0.1.0 has no template fallback; the middleware
+fixes those pages.
 
 ## fromholdio/silverstripe-embedfield bridge
 

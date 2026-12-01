@@ -5,6 +5,27 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+Planned as 0.2.0: new config (`IframeFilterMiddleware.add_missing_assets`, `VideoGate.template_asset_fallback`), and
+the middleware now acts by default on pages with cached gate markup.
+
+### Fixed
+
+- Gate markup served from a cache (core's embed shortcode cache, `<% cached %>` blocks, static or full-page caches)
+  showed an unstyled placeholder with a dead play button: `VideoGate` did not run in that request, so
+  `Requirements` added no script or stylesheet. Two safety nets, both on by default (README, "Cached gate markup"):
+  - `IframeFilterMiddleware` adds the stylesheet and/or script to a front-end HTML document that contains a gate
+    but does not load them, whether or not its iframe rewriting is enabled. New config `add_missing_assets`
+    (default `true`), separate from `enabled` (iframe rewriting, still off by default).
+  - The gate markup carries a module script tag and the stylesheet URL (`data-vcg-css`); the gate script adds the
+    stylesheet when the page has none. New config `VideoGate.template_asset_fallback` (default `true`). Link-out
+    placeholders carry only `data-vcg-css`.
+
+### Changed
+
+- The middleware adds the stylesheet and the script each only when that one is missing (it used to skip both when
+  the page loaded the script), and to a page with only link-out placeholders only the stylesheet.
+- The middleware leaves HEAD requests and body-less or redirect responses (1xx, 204, 3xx) alone.
+
 ## [0.1.0] - 2026-11-26
 
 ### Added
