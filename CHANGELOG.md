@@ -5,7 +5,9 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-Planned as 0.2.0: new config (`IframeFilterMiddleware.add_missing_assets`, `VideoGate.template_asset_fallback`), and
+## [0.2.0] - 2026-12-01
+
+New config (`IframeFilterMiddleware.add_missing_assets`, `VideoGate.template_asset_fallback`), and
 the middleware now acts by default on pages with cached gate markup.
 
 ### Fixed
