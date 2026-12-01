@@ -158,6 +158,40 @@ const loadAdapter = async (config) => {
     return fallback;
 };
 
+// Gate markup served from a cache (the embed shortcode cache, <% cached %> blocks, static page caches) was rendered
+// in an earlier request, so the server added no stylesheet to this page. Such markup carries this script and the
+// stylesheet URL (data-vcg-css, only when the server adds the assets itself, not when a project bundles them): add
+// the stylesheet when no <link> on the page loads that file yet, whatever its query string. Appended to <head>, like
+// Requirements does, so theme overrides keep the same order. Idempotent; a second copy of this module (the same
+// file under another URL) finds the link the first one added.
+/**
+ * @param {ParentNode} root
+ * @returns {boolean} whether a stylesheet was added
+ */
+export function ensureStylesheet(root = document) {
+    const href = root.querySelector('[data-vcg-css]')?.getAttribute('data-vcg-css');
+    if (!href) return false;
+    let url;
+    try {
+        url = new URL(href, document.baseURI);
+    } catch (e) {
+        return false;
+    }
+    const loaded = [...document.querySelectorAll('link[rel~="stylesheet"][href]')].some((link) => {
+        try {
+            return new URL(link.getAttribute('href'), document.baseURI).pathname === url.pathname;
+        } catch (e) {
+            return false;
+        }
+    });
+    if (loaded) return false;
+    const link = document.createElement('link');
+    link.setAttribute('rel', 'stylesheet');
+    link.setAttribute('href', url.href);
+    document.head.append(link);
+    return true;
+}
+
 /**
  * Activates every gate under root. Safe to call again for content added later (each gate is handled once).
  *
@@ -165,6 +199,13 @@ const loadAdapter = async (config) => {
  * @returns {Promise<void>}
  */
 export async function initVideoConsentGate(root = document) {
+    // Before the gate check: link-out placeholders need the stylesheet too. Never let the styling fallback stop the
+    // gates from working.
+    try {
+        ensureStylesheet(root);
+    } catch (e) {
+        // Unstyled, but click-to-play still works
+    }
     const gates = [...root.querySelectorAll(GATE)].filter((gate) => !gate.vcgInit);
     if (!gates.length) return;
     gates.forEach((gate) => { gate.vcgInit = true; });

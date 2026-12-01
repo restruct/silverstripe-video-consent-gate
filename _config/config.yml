@@ -30,7 +30,9 @@ SilverStripe\Core\Injector\Injector:
 Name: videoconsentgate-iframefilter
 ---
 # Response-wide filter for raw YouTube/Vimeo iframes: registered here, off until
-# Restruct\Silverstripe\VideoConsentGate\Filter\IframeFilterMiddleware.enabled is true (README, "Output filter")
+# Restruct\Silverstripe\VideoConsentGate\Filter\IframeFilterMiddleware.enabled is true (README, "Output filter").
+# The same middleware adds the gate assets to pages whose gate markup came from a cache; that part is on by
+# default (add_missing_assets, README "Cached gate markup").
 SilverStripe\Core\Injector\Injector:
   SilverStripe\Control\Director:
     properties:

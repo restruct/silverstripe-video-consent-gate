@@ -50,6 +50,15 @@ class VideoGate
      */
     private static bool $include_requirements = true;
 
+    /**
+     * Put a module script tag and the stylesheet URL (data-vcg-css) in the gate markup itself, so gate HTML served
+     * from a cache (where this class does not run and Requirements adds nothing) still gets its assets: the script
+     * loads the stylesheet when the page has none. Browsers run a module once per URL, so the extra tags are
+     * harmless when Requirements loads the script too. Only with include_requirements on, and not for gates
+     * rendered with 'requirements' => false (the caller handles the assets).
+     */
+    private static bool $template_asset_fallback = true;
+
     private static string $script = 'restruct/silverstripe-video-consent-gate:client/dist/js/video-consent-gate.js';
 
     private static string $stylesheet = 'restruct/silverstripe-video-consent-gate:client/dist/css/video-consent-gate.css';
@@ -119,7 +128,7 @@ class VideoGate
                 'This video is played via {provider}. {provider} may set cookies.',
                 ['provider' => $provider]
             ),
-        ]);
+        ] + $this->assetFallback($options));
 
         if (($options['requirements'] ?? true) && static::config()->get('include_requirements')) {
             $this->includeRequirements();
@@ -155,7 +164,9 @@ class VideoGate
                 'This video is played via {provider}. {provider} may set cookies.',
                 ['provider' => $label]
             ),
-        ]);
+        # Only the stylesheet URL, no script tag: nothing in a link-out placeholder may load anything (src=), and
+        # the gate script ignores it. A gate script elsewhere on the page, or the middleware, adds the stylesheet.
+        ] + array_intersect_key($this->assetFallback($options), ['FallbackStylesheetURL' => true]));
         if (($options['requirements'] ?? true) && static::config()->get('include_requirements')) {
             # Only the stylesheet is needed; the gate script ignores link-out placeholders
             Requirements::css(static::config()->get('stylesheet'));
@@ -211,6 +222,30 @@ class VideoGate
         }
 
         return ['adapter' => $name, 'category' => $category];
+    }
+
+    /**
+     * Template fallback for gate HTML served from a cache: the gate script URL (a module script tag in the gate)
+     * and the stylesheet URL (data-vcg-css, which the script loads when the page does not link it). The same URLs
+     * Requirements uses, so the browser fetches and runs each once. Empty when the fallback is off.
+     *
+     * @return array{FallbackScriptURL?: string, FallbackStylesheetURL?: string}
+     */
+    protected function assetFallback(array $options): array
+    {
+        if (!($options['requirements'] ?? true)
+            || !static::config()->get('include_requirements')
+            || !static::config()->get('template_asset_fallback')
+        ) {
+            return [];
+        }
+        $script = (string) ModuleResourceLoader::resourceURL((string) static::config()->get('script'));
+        $stylesheet = (string) ModuleResourceLoader::resourceURL((string) static::config()->get('stylesheet'));
+        if ($script === '' || $stylesheet === '') {
+            return [];
+        }
+
+        return ['FallbackScriptURL' => $script, 'FallbackStylesheetURL' => $stylesheet];
     }
 
     public function includeRequirements(): void
